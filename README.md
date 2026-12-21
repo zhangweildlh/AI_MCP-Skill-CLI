@@ -262,6 +262,13 @@
 - `codebase-memory/`：codebase-memory-mcp 运行时工具的目录骨架、文档与脚本（已被仓库跟踪）；真实的 `codebase-memory-mcp.exe`（约 282MB，超 GitHub 单文件 100MB 上限）不入库，以占位文件 + 下载说明提示自行获取；该目录被 .gitignore 部分忽略（仅 exe 与含密钥的 provider 配置不入库）——注意它不属于「活跃技能」，是工具运行时资源。
 - `scripts/deploy-skill.cjs`：**仓库级唯一「开发态 → 部署态」同步器**（零第三方依赖）；运行时解析 `AGENTS.md` §7.2 全量注册表取映射，支持 `sync` / `verify` / `--dry-run` / `expand` / `prune` 能力组合、`--json` 输出与跨平台路径探查。`scripts/deploy-manifest.json` 只存部署形态差异（不含映射），`scripts/smoke/test_deploy_skill.py` 为其离线回归（含注入缺陷反向测试），登记于 `scripts/smoke/test_manifest.py`。
 
+### 19. policy-audit（投保人视角保险合同审计 · 目录型）
+
+- **用途**：以投保人 / 被保险人 / 受益人立场审计用户上传的任一商业保险合同（养老 / 年金 / 分红 / 重疾 / 医疗 / 保障 / 寿险 / 万能型），产出大白话、结构化、结论先行的 HTML 报告并可转 PDF。全矩阵审计（A—J 十组 + K 组专项速查）、硬门禁交互补问、所有数字脚本重算、原文引用定位、必述风险清单；面向不具保险 / 法律 / 金融专业知识的投保人。
+- **外部依赖 / 外部工具 / 外部需求**：Python 环境（PyMuPDF 用于 PDF 提取与验证，经 uv 调用）；360Chromex（可选，仅转 PDF 时，headless 隔离 profile）；联网核实利率 / CPI / 医院等级 / 法规（标注来源与日期）。无密钥、无外部 API 依赖。
+- **备注**：开发态为仓库内 `policy-audit/`（目录型，v1.3.0），部署态为 `policy-audit/`（用户级 skills 目录，目录型），二者经 main 的 git blob 同步（AGENTS.md §7.2 已登记映射）。9 文件自包含，无个性化信息硬编码，通用适配任一商业保险合同。
+
+
 ---
 
 ## 六、开发态 / 部署态副本管理
