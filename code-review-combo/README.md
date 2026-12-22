@@ -80,7 +80,7 @@
 
 ## 六、上游演进快速跟进指南（重点）
 
-本技能内嵌的两份子技能是**上游仓库的副本**，上游演进后需及时跟进，否则会出现指令过时、JSON Schema 不兼容、资源文件缺失等问题。本指南确保 **WorkBuddy / Agent 能自行检查上游更新并对 `code-review-combo` 快速跟进修改**，无需用户逐步口述。
+本技能内嵌的两份子技能是**上游仓库的副本**，另有融合范式与借鉴方法论来源（共 **5 类上游来源**，见 §6.1–§6.1.3），上游演进后需及时跟进，否则会出现指令过时、JSON Schema 不兼容、资源文件缺失、方法论落后等问题。本指南确保 **WorkBuddy / Agent 能自行检查全部上游更新并对 `code-review-combo` 快速跟进修改**，无需用户逐步口述。跟进分三种情形：A 纯镜像覆盖（delegate）、B 覆盖层重套（review-spd）、C 理念评估吸收（tri-review / council，见 §7.5）。
 
 ### 6.1 上游仓库与内嵌副本位置
 
@@ -101,6 +101,17 @@
 
 > **许可与署名（MIT）**：上述三份上游文件均为 MIT License（Copyright (c) 2026 spec-driven-develop contributors）。combo 仅复用其方法论 / 脚本逻辑，已在落点文件头部保留 MIT 署名与上游 blob SHA；融合项属 combo 本地增强，上游演进时按 §6.3 的检查命令重新取 blob SHA 比对并据实更新。
 > **重要**：融合项**不**进入 `open-code-review-delegate/` 或 `review-spd/` 两个子技能目录，全部落在 `local/`、`scripts/`、`tests/`、`SKILL.md`，**不破坏 §7 的解耦架构**；也不引入任何外部 LLM Key 依赖。
+
+#### 6.1.3 借鉴方法论来源（理念改写，非镜像 / 非逐字复制）
+
+除上述 vendored 镜像与融合范式外，combo 还从两个**外部技能**借鉴了「审查过程可自证性」方法论理念（2026-12-22 移植）。它们**不是镜像副本**——只借鉴理念并用 combo 自有术语重写、零依赖落地，因此跟进方式是「比对上游版本/SHA → 判断理念是否演进 → 决定是否吸收」，**不是覆盖文件**。
+
+| 借鉴来源 | 上游地址 / 版本基线 | combo 落点 | 借鉴内容（理念层） | 明确未借鉴 |
+|----------|---------------------|-----------|-------------------|-----------|
+| SkillHub `tri-review` | `https://api.skillhub.cn/api/v1/skills/tri-review`（作者 TrisighT，`@user_989eb8f0/tri-review`）；基线 **v1.7.0**（2026-12-22 实测），许可 MIT | `local/review-quality-metrics.md`（头部 MIT 署名 + 来源链） | 覆盖度账本（双源分离 + gaps + 四数收尾 + 双口径冲突）、反证据关闭门（三态 + 关闭句 + 四类不算反证据）、严重度校准 rubric | 15 闸治理层、双审批门、Phase 0/1/2 阶段分离、版本检查脚本（与 combo 契约冲突，见 §6.7 ⑧） |
+| GitHub `csy-csy123/pr-review-agent-council` | `https://github.com/csy-csy123/pr-review-agent-council`；基线 latest commit `da4144a` (2026-05-24)、`README.md` blob `20b4c7b2…`（2026-12-22 实测） | `local/review-quality-metrics.md`（理念段） | 「以关键风险覆盖而非 finding 数量为指标」、FindingLifecycle 状态机思想、AI Judge 六维质量评估理念 | Debate Loop 动态裁决、多 Agent 委员会编排、DashScope/Qwen 依赖（与 combo 单一写者 + 确定性合并 + 零依赖契约冲突） |
+
+> **跟进判定原则**：这两个来源是「理念供给方」而非「代码上游」。仅当上游**新增/修改了与已借鉴三项方法论直接相关的理念**（覆盖度账本 / 反证据关闭 / 严重度校准 / 质量指标）时才吸收；上游新增的治理层、审批门、动态裁决等与 combo 契约冲突的能力**一律不吸收**。检查命令见 §6.3，跟进 SOP 见 §7.5 情形 C。
 
 > 注意：
 > - **open-code-review-delegate 上游** = `alibaba/open-code-review`（combo 内仅含 `open-code-review-delegate/SKILL.md` 文档副本，ocr CLI 由 SKILL.md 内置逻辑自安装，不内嵌 CLI 本体）。
@@ -161,6 +172,7 @@
 2. 上游增删资源文件（如 review-spd 的 `references/*.md`、`scripts/*.py`；open-code-review-delegate 的 `references/`、`scripts/`）。
 3. 上游 `ocr` CLI 版本升级（影响委托模式行为、JSON Schema、命令参数）。
 4. 上游 JSON 输出 Schema 变化（影响 combo 阶段三合并的兼容性，如字段增减、`category`/`mode` 枚举变化）。
+5. **借鉴方法论来源（§6.1.3）迭代**：SkillHub `tri-review` 发布新版本且 changelog 涉及覆盖度账本 / 反证据关闭门 / 严重度校准，或 GitHub `pr-review-agent-council` 更新了质量指标 / FindingLifecycle 理念——按 §7.5 情形 C 评估是否吸收；**仅理念层吸收，不引入治理层/审批门/动态裁决**。
 
 ### 6.3 WorkBuddy 自行检查上游更新的方法（可直接执行）
 
@@ -184,6 +196,13 @@
 > 若 `gh` 未登录或无权限，退化为 WebFetch 上游原始文件 URL（如 `https://raw.githubusercontent.com/zhu1090093659/spec_driven_develop/main/plugins/spec-driven-develop/skills/review-spd/SKILL.md`）人工比对。
 
 > **review-spd 实际同步源提示**：combo 内嵌的 review-spd 并非直接来自真上游 `zhu1090093659/spec_driven_develop`，而是来自 fork **`zhangweildlh/spec_driven_develop` 的 `feat/review-spd-json-output` 分支 @ `35cc1e8`**（含 JSON 输出改造，领先真上游）。因此 Agent 检查 review-spd 更新时，**除比对真上游 `d5d3477` 外，还应检查该 fork 分支是否有新提交**（`gh api repos/zhangweildlh/spec_driven_develop/commits?path=plugins/spec-driven-develop/skills/review-spd&per_page=1`）；若 fork 演进，以 fork 为准做 3-way 合并（base=`35cc1e8`），而非真上游。
+
+**检查借鉴方法论来源（§6.1.3 两项，理念供给方）：**
+- tri-review（SkillHub）：`curl -s "https://api.skillhub.cn/api/v1/skills/tri-review" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.latestVersion.version, j.latestVersion.changelog)})"` → 返回最新版本与 changelog，与 §6.1.3 基线 **v1.7.0** 对比；changelog 涉及三项方法论时才按情形 C 评估吸收。
+- pr-review-agent-council（GitHub）：`gh api repos/csy-csy123/pr-review-agent-council/commits?per_page=1 --jq '.[0].sha, .[0].commit.committer.date'` → 与 §6.1.3 基线 `da4144a` 比对；或精确比对文件 blob：`gh api repos/csy-csy123/pr-review-agent-council/contents/README.md --jq '.sha'`（基线 `20b4c7b2…`）。
+- 二者**不检查「资源文件增删」**——只借鉴理念、不镜像文件，故无需列目录；理念更新判定见 §7.5 情形 C。
+
+> 若 `gh` 未登录，council 退化为 WebFetch `https://github.com/csy-csy123/pr-review-agent-council` 看提交；SkillHub 端点若变更，可取 `https://lightmake.site/api/v1/search?q=tri-review` 得到 slug 后查详情。
 
 ### 6.4 快速跟进修改步骤（WorkBuddy 机械执行清单）
 
@@ -232,7 +251,7 @@ combo 内每个子技能副本均含**本地增强**（委托 `SKILL.md` 中文 
 4. **兼容性校验**：确认 combo 阶段二调用 `review-context.py` 的参数（`--branch` / `--base` 等）与上游脚本一致。
 
 #### 通用收尾步骤（两种情形都必须做）
-5. **更新 6.6 同步记录 + 核对 6.7 保全清单**：填写本次上游 SHA / 版本、同步时间、改动摘要；并逐条核对 6.7 本地修改保全清单（① 中文 1.1.0 / ② JSON 输出改造 / ③ C-1 `--path`），确认合并后这些本地增强仍存在、未被上游版本覆盖；若有冲突覆盖，回退到以本地增强为准。
+5. **更新 6.6 同步记录 + 核对 6.7 保全清单**：填写本次上游 SHA / 版本、同步时间、改动摘要；并逐条核对 6.7 本地修改保全清单（① v1.14.17 纯镜像声明 / ② JSON 输出改造 / ③ C-1 `--path`；若涉及新资产另核 ⑦ 质量镜 MIT 署名与理念口径 / ⑧ advisory 零依赖不阻断），确认合并后这些本地增强仍存在、未被上游版本覆盖；若有冲突覆盖，回退到以本地增强为准。
 6. **资源文件增删处理**：每次同步后执行 `ls -R code-review-combo/open-code-review-delegate code-review-combo/review-spd`，确认结构与上游一致；上游新增的文件必须拉取，上游删除的文件必须从 combo 删除（避免悬空引用）。
 7. **用 open-code-review-delegate 审计 combo 自身**：运行 `/open-code-review-delegate` 审查 `code-review-combo` 目录（注意：ocr 对 `.md` 会 `excluded: unsupported_ext`，需宿主直接审查 .md 文件并按其 JSON Schema 收敛），确认无 BUG。
 8. **用 review-spd 交叉验证 combo**：读取 `code-review-combo/review-spd/SKILL.md` 按其 Phase 1–6 审查 `code-review-combo` 目录，确认无 BUG。
@@ -251,6 +270,10 @@ gh api repos/zhu1090093659/spec_driven_develop/commits?path=plugins/spec-driven-
 gh api repos/alibaba/open-code-review/commits?per_page=1 --jq '.[0].sha, .[0].commit.committer.date'
 # 列出 review-spd 上游目录结构（检查资源文件增删）
 gh api repos/zhu1090093659/spec_driven_develop/contents/plugins/spec-driven-develop/skills/review-spd --jq '.[].path'
+# 检查借鉴方法论来源 tri-review（SkillHub）最新版本与 changelog（基线 v1.7.0）
+curl -s "https://api.skillhub.cn/api/v1/skills/tri-review" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);console.log(j.latestVersion.version, j.latestVersion.changelog)})"
+# 检查借鉴方法论来源 pr-review-agent-council（GitHub）最新提交（基线 da4144a）
+gh api repos/csy-csy123/pr-review-agent-council/commits?per_page=1 --jq '.[0].sha, .[0].commit.committer.date'
 ```
 
 将输出与 6.6 记录对比，若 SHA 不同则说明上游有更新，进入 6.4 跟进。
@@ -286,10 +309,12 @@ combo 相对上游存在以下**本地偏离点**。每次 6.4 跟进必须据�
 | ③ | C-1 `--path` 补丁（`review-context.py` 子目录范围收敛 + 顶层 / 子技能 `SKILL.md` 范围说明与 `--path` 示例） | 本地（combo 前瞻改进） | 合并时 cherry-pick 此增强；若上游未来加同名参数，以本增强为参考合并 | combo 维护者 |
 | ④ | S.U.P.E.R 架构质量镜（`local/super-philosophy.md`，融合自上游 `super-philosophy.md` @ `3eb0550`，含 MIT 署名） | 上游 `zhu1090093659/spec_driven_develop` @ `3eb0550`（随 v1.15.0） | 保留文件头部 MIT 署名与「combo 融合约定」段；上游 blob SHA 变化时按 §6.3 重新比对并据实更新 | combo 维护者 |
 | ⑤ | 裁决契约（writer model）：父 `SKILL.md`「Stage3 裁决契约」段 + `local/report-narrative.md` Verdict 段，融合自上游 `code-reviewer.md` @ `37e2c6c`，含 MIT 署名 | 上游 `zhu1090093659/spec_driven_develop` @ `37e2c6c` | 保留「单一写者 / APPROVED·FIXED·ESCALATE」契约；上游 blob SHA 变化时按 §6.3 比对 | combo 维护者 |
-| ⑥ | 仓库一致性守卫 `tests/guard.sh`（融合自上游 `validate.sh` @ `ca48847`，含 MIT 署名） | 上游 `zhu1090093659/spec_driven_develop` @ `ca48847` | 保留 MIT 署名；上游守卫新增检查项时据实并入 guard.sh 的 (a)(c)(d)(f) | combo 维护者 |
+| ⑥ | 仓库一致性守卫 `tests/guard.sh`（融合自上游 `validate.sh` @ `ca48847`，含 MIT 署名） | 上游 `zhu1090093659/spec_driven_develop` @ `ca48847` | 保留 MIT 署名；上游守卫新增检查项时据实并入 guard.sh 的 (a)(c)(d)(f)；另 (h) TMP 归一化 / (i) advisory 质量门为 combo 自加，跟进时不得覆盖 | combo 维护者 |
+| ⑦ | 审查质量自证镜 `local/review-quality-metrics.md`（理念改写自 tri-review v1.7.0 MIT + council，含 MIT 署名与来源链） | 理念基线：tri-review **v1.7.0** / council `da4144a`（见 §6.1.3） | 保留头部 MIT 署名 + 来源链 + 「combo 自有定义」口径；上游新增理念按 §7.5 情形 C 评估吸收，**绝不**整文件覆盖、**绝不**引入 15 闸/双审批门/Debate Loop | combo 维护者 |
+| ⑧ | advisory 校验器 `scripts/audit_quality_gate`（bash+node 零依赖、只读不重判不阻断、退出码恒 0） | 本地（combo 自研，理念借鉴 council 质量指标） | 跟进时保持零依赖 + advisory 语义（不重判、不阻断、不改 merge_reports 裁决）；`--self-test` 3 组 + guard.sh (i) 反向测试须持续通过 | combo 维护者 |
 
 **保全纪律**：
-- 任一 Agent 读 6.4 跟进前，先读本清单，确认 ① / ② / ③ 在 3-way 合并后仍存在。
+- 任一 Agent 读 6.4 跟进前，先读本清单，确认 ① / ② / ③ 在 3-way 合并后仍存在；涉及新资产跟进时另确认 ⑦ / ⑧ 的零依赖与 advisory 语义未被破坏。
 - 若合并冲突段涉及上述偏离点，以**本地增强为准**；上游新增内容在不冲突前提下并入。
 - OCR CLI 能力以本地 `ocr --version` 自装版本为准（见 6.1 注意），文档副本滞后不构成"CLI 不能"的依据；命令示例与本地 CLI 不一致时登记到本清单待回放。
 
@@ -297,7 +322,7 @@ combo 相对上游存在以下**本地偏离点**。每次 6.4 跟进必须据�
 
 ## 七、本地化与定制地图（Localization & Customization Map）
 
-> 本章是 `code-review-combo` 的「本地化 / 定制总地图」。**核心目标**：任一不了解本 Skill 的 Agent，读完本章（尤其 7.1–7.5）后应能：① 说出两个子技能各自的上游仓库 URL 与跟进命令；② 在**保持本地化 / 定制化不变、功能正常**的前提下，自动跟进上游仓库的演进。维护者请先读 6.7 保全清单再读本章——二者互补：6.7 是「本地偏离点清单」，本章是「为何偏离 + 如何零成本跟进」。
+> 本章是 `code-review-combo` 的「本地化 / 定制总地图」。**核心目标**：任一不了解本 Skill 的 Agent，读完本章（尤其 7.1–7.5）后应能：① 说出**全部 5 类上游来源**（两个子技能镜像 + 三项融合范式 + 两项借鉴方法论来源，见 §6.1–§6.1.3）各自的上游仓库 URL / 版本基线与跟进命令；② 在**保持本地化 / 定制化不变、功能正常**的前提下，自动跟进上游仓库的演进。维护者请先读 6.7 保全清单再读本章——二者互补：6.7 是「本地偏离点清单」，本章是「为何偏离 + 如何零成本跟进」。
 
 ### 7.1 总览地图
 
@@ -314,7 +339,7 @@ code-review-combo/
 │   ├── select-provider              【combo 增强】Stage0 多 Key 选择器；新增 probe 子命令
 │   ├── merge_reports                【combo 增强】Stage3 合并；.json+.md、category 8↔5 映射、确定性
 │   ├── ocr-safe                     【combo 增强】ocr 调用的 Windows 临时路径归一化包装器（TMP 陷阱规避）
-│   └── audit_quality_gate          【借鉴移植·advisory】审查质量自证校验（四数收尾/关闭证据/定级可追溯；只读不重判不阻断）
+│   └── audit_quality_gate          【借鉴移植·advisory】审查质量自证校验（四数收尾/关闭证据/定级可追溯；只读不重判不阻断；理念源自 council `da4144a`，见 §6.1.3）
 ├── local/                           【combo 本地·集中化增强地】（从上游镜像抽离的指令层）
 │   ├── setup.md                     【本地化】ocr CLI 自动安装 + Win11 PATH + ocr llm test + 两种配置
 │   ├── coverage.md                  【本地化】全面功能覆盖表
@@ -407,7 +432,7 @@ code-review-combo/
 
 ### 7.5 跟进上游演进 SOP（让陌生 Agent 自动跟进）
 
-以下命令任一 Agent 均可直接执行。**核心原则**：delegate 直接覆盖（纯镜像）；review-spd 取真上游正文 + 重新套用 JSON 指令层（覆盖层）。
+以下命令任一 Agent 均可直接执行。**核心原则**：delegate 直接覆盖（纯镜像）；review-spd 取真上游正文 + 重新套用 JSON 指令层（覆盖层）；借鉴方法论来源（§6.1.3）只评估吸收理念、不覆盖文件。
 
 **A. delegate（纯镜像）——直接覆盖，local/ 不动**
 
@@ -447,7 +472,17 @@ gh api repos/zhu1090093659/spec_driven_develop/contents/plugins/spec-driven-deve
 - `grep -n "\-\-path" review-spd/scripts/review-context.py` 确认 `--path` 特性未丢；
 - 跑回归：`bash ./tests/test_merge_reports.sh` 确认 `merge_reports` 仍能解析（见下）。
 
-**通用检查（两种情形都要）**：
+**C. 借鉴方法论来源更新（理念供给方，非镜像）——评估吸收，不覆盖**
+
+> 适用：§6.3 检查发现 `tri-review` 新版本 changelog 涉及三项方法论，或 `pr-review-agent-council` 有新提交且涉及质量指标 / FindingLifecycle 理念。这两个来源是理念供给方，**不存在"同步文件"动作**。
+
+1. **比对版本/SHA**：按 §6.3 取 tri-review 的 `latestVersion.version`+changelog、council 的 latest commit SHA，与 §6.1.3 基线（`v1.7.0` / `da4144a`）对比；无变化则结束。
+2. **判断相关性**：仅当变更**直接涉及**已借鉴的三项方法论（覆盖度账本 / 反证据关闭门 / 严重度校准 / 质量指标）时进入步骤 3；若只是治理层、审批门、动态裁决、RAG、CLI 编排等与 combo 契约冲突的能力，**明确不吸收**并记录理由（「违反单一写者 / 确定性合并 / 零依赖契约」）。
+3. **理念吸收（非复制）**：读上游变更内容（tri-review 用 SkillHub 下载 API 取包解到临时目录只读；council 用 WebFetch 读 README / 相关文档），用 combo 自有术语**重写**理念描述，**不复制原文、不引入依赖、不引入审批门**；更新 `local/review-quality-metrics.md` 对应维度（保留头部 MIT 署名与来源链，追加新版本号/SHA）。
+4. **若脚本层需同步**：仅当理念变化需要新的确定性校验项时，改 `scripts/audit_quality_gate`（保持 bash+node 零依赖、advisory 不重判不阻断、退出码恒 0），并同步 `--self-test` fixture 与 `guard.sh` (i) 反向测试。
+5. **收尾**：更新 §6.1.3 基线版本/SHA、§6.6 同步记录新增一行、核对 §6.7 ⑦⑧ 保全项；跑 `guard.sh`（含 (h)(i)）+ `test_merge_reports.sh` + `verify_matrix.sh` + 仓库 smoke 全绿。
+
+**通用检查（三种情形都要）**：
 ```bash
 # 取上游最新 SHA / 日期
 gh api repos/alibaba/open-code-review/commits?per_page=1 --jq '.[0].sha, .[0].commit.committer.date'
@@ -461,7 +496,7 @@ gh api repos/zhu1090093659/spec_driven_develop/contents/plugins/spec-driven-deve
 ```bash
 bash ./tests/test_merge_reports.sh   # 退出码 0 = 合并逻辑未破
 ```
-另建议：更新 6.6 同步记录、核对 6.7 保全清单（① 中文增强 ② JSON 输出 ③ `--path`）；并按 八、维护验证清单 跑完整自审。
+另建议：更新 6.6 同步记录、核对 6.7 保全清单（① v1.14.17 纯镜像 ② JSON 输出 ③ `--path`；情形 C 另核 ⑦ 质量镜署名与理念口径 ⑧ advisory 零依赖不阻断）；并按 八、维护验证清单 跑完整自审。
 
 ---
 
