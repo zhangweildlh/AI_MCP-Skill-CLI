@@ -19,7 +19,7 @@ Open-Medica/open-medical-skills 逐字一致、零本地补丁」的副本形式
 
 ## 二、硬规则
 
-1. 零补丁：vendored 副本内不得有任何本地化改动；任何修改都应发生在父 `SKILL.md`。
+1. 零补丁：vendored 副本内不得有任何本地化改动；任何修改都应发生在**父侧**（`SKILL.md` 及 `scripts/`、`references/`、`config.json` 等父侧资源，详见 `README.md` 模块三「父侧可改」清单）。
 2. 无嵌套 .git：vendored 子目录严禁 `git clone` / `submodule`（会生成嵌套 .git，
    污染本仓库）。上游源仅存于 `upstream/`（已被 .gitignore 排除，不入版）。
 3. 单一事实源：子技能清单与上游地址以 `config.json` 的 `native_skills` 与
