@@ -6,15 +6,16 @@
 
 ## 模块一 · 项目概述
 
-**这是什么**：一个把「Open-Medica/open-medical-skills 原生医学 AI 技能」封装为**中文可移植安装包**的父技能工程。它面向两个核心需求：
+**这是什么**：一个把「Open-Medica/open-medical-skills 原生医学 AI 技能」封装为**中文可移植安装包**的父技能工程。它面向四个场景：
 
 - **场景①**：用户描述**症状** → 分析病情 / 病因 / 可能的疾病 / 诊疗建议。
 - **场景②**：用户提供**检验或检查报告** → 分析病情 / 病因 / 建议，并评估诊疗方案。
 - **场景③（v1.2.0 新增）**：用户要求**多学科会审（MDT）/ 医生视角会诊意见稿** → 在场景①/②基础上模拟多专科会审，或输出供与主管医师探讨的拟诊与方案草案。
+- **场景④（v1.3.0 新增，核心）**：用户一次上传 **≥2 份多学科报告**（血清学/生化/肝肾功/甲功/肿瘤标志物、CT/彩超/MRI 影像描述文本、基因检测、激素激发试验、心理评估等）→ 按**多报告语义**执行「多输入 → 归集 → 交叉 → 综合 → MDT」，并按器官/学科/时间轴做体系化纵向趋势分析。
 
 **能做什么**：
 
-- 通过父技能统一做**中文适配**、**循证分析纪律（循证检索、结构化访谈、交叉/融合/多维分析、地域默认预设）**、**默沙东诊疗手册（MSD Manuals 中文版）参考源注入**，以及 **v1.2.0 循证量化标注（GRADE 确定性 / 置信度校准 / 似然比与验前验后 / 诊断试验评价 / 排除审计 / hinge 决策树）**。
+- 通过父技能统一做**中文适配**、**循证分析纪律（循证检索、结构化访谈、交叉/融合/多维分析、地域默认预设）**、**默沙东诊疗手册（MSD Manuals 中文版）参考源注入**，以及 **v1.2.0 循证量化标注（GRADE 确定性 / 置信度校准 / 似然比与验前验后 / 诊断试验评价 / 排除审计 / hinge 决策树）**；**v1.3.0 新增多报告语义编排**：多学科报告归集、跨报告/跨学科/跨器官交叉、CT/彩超/MRI 影像描述文本处理、纵向时间线（变化率/基线偏离/体积变化）与内嵌 MDT。
 - 通过 4 个原生子技能覆盖上述两大场景：
   - `clinical-differential-diagnosis`（鉴别诊断）
   - `lab-result-interpreter`（检验结果解读）
@@ -60,10 +61,14 @@ open-medical-skills/                ← 父技能包根目录（本仓维护，�
 ├── scripts/
 │   ├── deploy.js                   ← 开发态 → 部署态同步薄包装（转发仓库级唯一入口）
 │   ├── sync_openmedical.py         ← 主同步脚本：刷 upstream 缓存 → 刷新 vendored 副本
-│   └── ebm_calculator.py           ← 【v1.2.0 新增】循证统计计算（诊断四格表/NNT/验前验后，纯标准库）
+│   ├── ebm_calculator.py           ← 【v1.2.0 新增】循证统计计算（诊断四格表/NNT/验前验后，纯标准库）
+│   └── timeline_calc.py            ← 【v1.3.0 新增】时间线趋势计算（变化率/基线偏离/影像体积变化，纯标准库）
 ├── references/
-│   └── evidence-methods.md         ← 【v1.2.0 新增】循证方法速查（GRADE/置信度/似然比/诊断试验/排除审计）
-├── THIRD_PARTY_NOTICES.md          ← 【v1.2.0 新增】第三方来源致谢与许可（CC BY 4.0 / MIT）
+│   ├── evidence-methods.md         ← 【v1.2.0 新增】循证方法速查（GRADE/置信度/似然比/诊断试验/排除审计）
+│   ├── multi-report-synthesis.md   ← 【v1.3.0 新增】多学科报告综合（多输入→归集→交叉→综合→MDT）
+│   ├── timeline-analysis.md        ← 【v1.3.0 新增】体系化时间线（检验趋势/影像动态/增量更新）
+│   └── imaging-text-analysis.md    ← 【v1.3.0 新增】CT/彩超/MRI 影像描述文本处理
+├── THIRD_PARTY_NOTICES.md          ← 【v1.2.0/v1.3.0 新增】第三方来源致谢与许可（CC BY 4.0 / MIT）
 ├── clinical-differential-diagnosis/   ← 【子·vendored 副本，进库】
 │   ├── SKILL.md
 │   └── .upstream_version
@@ -76,7 +81,7 @@ open-medical-skills/                ← 父技能包根目录（本仓维护，�
 
 **解耦原则（硬规则）**：
 
-1. **父侧可改**：`SKILL.md`、`README.md`、`VENDORING.md`、`config.json`、`scripts/`（含 `ebm_calculator.py`）、`references/`、`THIRD_PARTY_NOTICES.md`、`.gitignore`、`deploy-manifest.json` —— 由本仓（AI_MCP-Skill-CLI）定制维护；v1.2.0 增强全部落在父侧，四个子技能仍为零补丁。
+1. **父侧可改**：`SKILL.md`、`README.md`、`VENDORING.md`、`config.json`、`scripts/`（含 `ebm_calculator.py`、`timeline_calc.py`）、`references/`（含四个方法文件）、`THIRD_PARTY_NOTICES.md`、`.gitignore`、`deploy-manifest.json` —— 由本仓（AI_MCP-Skill-CLI）定制维护；v1.2.0/v1.3.0 增强全部落在父侧，四个子技能仍为零补丁（v1.3.0 的多报告语义编排、影像文本处理、时间线方法均父侧实现）。
 2. **子侧只读**：四个子技能目录内的 `SKILL.md` 是 Open-Medica 上游的**逐字副本、零本地补丁**；仅由 `sync_openmedical.py` 产生与刷新，父侧任何脚本、文档、人工都不得改写其中内容。
 3. **部署产物形态**：四个 vendored 子技能**内嵌于父技能目录 `open-medical-skills/` 之内**（与上方目录树、以及 `SKILL.md` 的 `{SKILL_ROOT}/<子技能>/SKILL.md` 相对路径一致），随父技能包整体部署到目标 Agent 的 `skills/open-medical-skills/`；父通过「读取子目录 SKILL.md 执行」使用子。父子解耦**不靠目录并列实现**，而是靠第 2 条的硬规则：子技能是 Open-Medica 上游的逐字副本、零本地补丁，父侧任何脚本/文档/人工都不得改写子技能内容；子技能也不单独作为顶层技能被 Agent 激活。
 
@@ -180,8 +185,9 @@ skills/
 - **场景①（症状分析）**：告诉 Agent 你的症状，它会读取 `clinical-differential-diagnosis` 给出病因方向、可能疾病、就诊与初步建议，并以默沙东诊疗手册交叉核对。
 - **场景②（报告/方案分析）**：提供检验/检查报告，它会用 `lab-result-interpreter` 解读异常、用 `clinical-treatment-plan-generator` + `drug-interaction-checker` 生成并评估诊疗方案，再交叉核对默沙东资料。
 - **场景③（MDT 会审 / 医生视角会诊意见稿，v1.2.0 新增）**：要求多学科会审或医生视角结论时，父技能在场景①/②基础上模拟多专科视角并汇总共识/分歧，或输出**供与主管医师探讨的拟诊与方案草案**——非确诊、非处方，具体剂量标「需医师核定」。
+- **场景④（多学科报告综合 / 体系化时间线，v1.3.0 新增）**：一次上传 ≥2 份多学科报告（血清学/生化/肝肾功/甲功/肿瘤标志物、CT/彩超/MRI 影像描述文本、基因检测、激素激发试验、心理评估等），按**多报告语义**执行「多输入 → 归集 → 交叉 → 综合 → MDT」：生成报告清单（含 PHI 检查）、归集矩阵（器官/学科/时间轴）、交叉分析（跨报告/跨学科/跨器官/矛盾检测）、体系化时间线（检验变化率与个人基线偏离、影像结节大小/密度/新发变化）、MDT 会审四栏与待办清单。影像文本归纳非放射报告，须专科医师复核；非确诊非处方。
 
-v1.2.0 起，常规输出在原有基础上增加 GRADE 证据等级、置信度 `[H/M/L]` 与待办清单；涉及诊断试验时可用 `python scripts/ebm_calculator.py` 计算似然比与验前验后概率（纯标准库、离线）。
+v1.2.0 起，常规输出在原有基础上增加 GRADE 证据等级、置信度 `[H/M/L]` 与待办清单；涉及诊断试验时可用 `python scripts/ebm_calculator.py` 计算似然比与验前验后概率（纯标准库、离线）。v1.3.0 起，`python scripts/timeline_calc.py --mode values --points "日期=值,..."` 计算检验趋势，`--mode imaging --points "日期=直径:密度,..."` 比对影像变化；方法细则见 `references/multi-report-synthesis.md`、`timeline-analysis.md`、`imaging-text-analysis.md`。
 
 所有输出均为**中文**，并附**免责声明**。详见 `SKILL.md`。
 
