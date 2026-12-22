@@ -397,7 +397,9 @@ combo 的编排遵循「单一写者」模型（writer model），与上游执�
 
 复核后更新 findings 的 `severity` / `verified_by` / `cross_check` 字段。
 
-> **⚠️ 纪律**：宿主仅复核单源项与 disputed 项，**不重判** `merge_reports` 已确定的跨源 confirmed 项。
+> **审查质量自证镜（advisory，强制过一遍）**：裁决复核后，按 `./local/review-quality-metrics.md` 补三项过程性自检——① **覆盖度账本**（双源分离 `self_reported`/`machine_observed` + gaps + 四数收尾：`total_files`/`reviewed_files`/`skipped_files`/`coverage_rate`，与项口径 `ledger_closure_rate` 并列）；② **反证据关闭门**（每个单源/disputed 项落入 `confirmed`/`ruled_out`/`open_proof_gap` 三态之一，`ruled_out` 须能补全关闭句）；③ **严重度校准**（`critical`/`high` 先证成可达性 + 跑完反证据再定级）。可运行 `bash ./scripts/audit_quality_gate <merged.json> [<report.md>]` 做确定性 advisory 校验（只读、输出 PASS/WARN、**不重判不阻断**）。账本与关闭状态写入报告独立章节，不进 `findings[]` 的 category；无法定位行的过程缺口进 `Residual Risks`。**不改 JSON Schema、不动 `merge_reports` 裁决。**
+
+> **⚠️ 纪律**：宿主仅复核单源项与 disputed 项，**不重判** `merge_reports` 已确定的跨源 confirmed 项；质量自证镜同为 advisory，不改变任何 findings 的定级与去重。
 
 ### Stage4：修复纪律（用户执行修复时适用）
 
