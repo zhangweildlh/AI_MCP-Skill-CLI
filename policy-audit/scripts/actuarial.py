@@ -40,6 +40,9 @@ def nominal_irr(annual_premium, years, annuity, annuity_count, special, maturity
                 annuity_start_t=1, maturity_t=20):
     """名义 IRR：保费为负、生存金按面值为正。
 
+    返回 dict 的 irr 可能为 None（当现金流全正/全负、IRR 无解时）。
+    调用方必须先判 None 再做数值运算，禁止直接 r['irr']*100。
+
     annual_premium: 每期保费
     years: 缴费年数
     annuity: 每笔年金金额
@@ -58,7 +61,8 @@ def nominal_irr(annual_premium, years, annuity, annuity_count, special, maturity
         flows[t] = flows.get(t, 0) + annuity
     flows[maturity_t] = flows.get(maturity_t, 0) + maturity
     fl = [(t, flows.get(t, 0)) for t in range(0, max(flows) + 1)]
-    r = irr(fl)
+    # 现金流全零时 IRR 无意义（npv 恒为 0，二分法会误返回下界），直接置 None
+    r = None if all(v == 0 for _, v in fl) else irr(fl)
     total_in = annual_premium * years
     total_back = special + annuity * annuity_count + maturity
     return {
@@ -118,6 +122,8 @@ def universal_fv(one_time=50.0, fee_rate=0.02, credit=0.01,
         rate = risk_table.get(age, max(risk_table.values()) if risk_table else 0)
         risk_amt = max(base * base_ratio - bal, 0)
         bal -= risk_amt / 1000 * rate
+        # 账户价值不得为负：风险费最多扣到 0（现实中的账户不会倒欠）
+        bal = max(bal, 0)
         bal *= (1 + credit)
     return bal, base
 
@@ -140,7 +146,17 @@ def death_scenario(age, birth_year, annual_premium, years, cv,
     paid = min(years, max(0, dy - base_year)) * annual_premium
     if dy <= base_year + maturity_year_offset:
         py = dy - base_year
-        cvv = cv.get(min(py, max(cv)), max(cv.values()))
+        # 现金价值表通常从保单年度1起；py=0（投保当年）钳制到表内最小年度。
+        # py 不在表中时向下取最近年度（保守，不高估）；禁止用表末值作默认值。
+        if cv:
+            py_clamped = min(max(py, min(cv)), max(cv))
+            if py_clamped in cv:
+                cvv = cv[py_clamped]
+            else:
+                lower = [k for k in cv if k <= py_clamped]
+                cvv = cv[max(lower)] if lower else 0
+        else:
+            cvv = 0
         main = max(paid, cvv)
     else:
         main = 0
@@ -161,6 +177,9 @@ def bank_fv(annual, years, rate, total_years, start_with_index=True):
 
 # ---------- 6. 通胀 ----------
 def inflation(cpi, years, principal, final_amount):
+    """通胀换算。cpi 须 > -1（物价不会跌破零），否则除零/负数幂会失真。"""
+    if cpi <= -1:
+        raise ValueError("cpi 必须大于 -1（物价不可能跌破零），请传入合法通胀率")
     factor = (1 + cpi) ** years
     return {
         "cumulative_pct": (factor - 1) * 100,
@@ -175,7 +194,8 @@ def _demo():
     p, years, annuity, annuity_n, special, maturity = 10000, 10, 500, 19, 600, 100000
     print(f"=== 名义IRR示例（年交{p}×{years}年，年金{annuity}×{annuity_n}，满期{maturity}）===")
     r = nominal_irr(p, years, annuity, annuity_n, special, maturity)
-    print(f"名义IRR={r['irr']*100:.3f}% 名义回流={r['total_back']:,} 净收益={r['net']:,}")
+    irr_txt = f"{r['irr']*100:.3f}%" if r["irr"] is not None else "无解（现金流不构成IRR）"
+    print(f"名义IRR={irr_txt} 名义回流={r['total_back']:,} 净收益={r['net']:,}")
 
     print(f"\n=== 银行对比（每年{p}×{years}年，滚到第20年末）===")
     for rate in (0.0125, 0.013, 0.0155):

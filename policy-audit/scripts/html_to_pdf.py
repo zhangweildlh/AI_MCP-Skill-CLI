@@ -26,7 +26,8 @@ def main():
     html = os.path.abspath(sys.argv[1])
     pdf = os.path.abspath(sys.argv[2])
     chrome = sys.argv[3] if len(sys.argv) > 3 else DEFAULT_CHROME
-    profile = sys.argv[4] if len(sys.argv) > 4 else os.path.join(
+    profile_explicit = len(sys.argv) > 4
+    profile = sys.argv[4] if profile_explicit else os.path.join(
         os.path.dirname(chrome), "User Data pdfprobe_skill")
 
     if not os.path.exists(chrome):
@@ -34,8 +35,9 @@ def main():
     if not os.path.exists(html):
         sys.exit(f"找不到 HTML: {html}")
 
-    # 隔离 profile：先清理，避免残留实例干扰
-    if os.path.exists(profile):
+    # 隔离 profile：只自动清理脚本自己管理的默认专用目录；
+    # 用户显式传入的 profile 可能是复用目录，绝不自动删除（防误删数据）。
+    if not profile_explicit and os.path.exists(profile):
         shutil.rmtree(profile, ignore_errors=True)
 
     os.makedirs(os.path.dirname(pdf), exist_ok=True)
