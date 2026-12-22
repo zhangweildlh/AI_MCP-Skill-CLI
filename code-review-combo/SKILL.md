@@ -95,9 +95,9 @@ Stage1 并行跑三路：`ocr review`（外部 Key，广覆盖 + 规则分组）
 - cwd 方式：在目标仓库目录内直接运行 `ocr review`/`ocr scan`（不传 `--repo`）
 - 或给 `--repo` 传 **Windows 绝对路径**（如 `D:\path\to\repo`）
 
-> **TMP 陷阱（2026-12-22 实测坐实，高频阻断）**：WorkBuddy 等工具的 Bash 会话常把 `TMP`/`TEMP` 注入为 POSIX 路径 `/tmp`（底层映射到 `.../WorkDaddy/client-tmp/<子目录>` 这类深层路径）。`ocr review`/`ocr scan` 的 `captureWorkspace` 阶段创建临时文件时不认这类路径，报 **`The system cannot find the path specified.`** 或 **`capture workspace: path not found`**——此时正斜杠 `--repo`、反斜杠 `--repo`、cwd 三种方式**全部无效**（根因不在 `--repo` 而在 `TMP`）。Go 在 Windows 上 `os.TempDir()` 只读 `TMP`（实测 `TMPDIR`/`TEMP` 均无效）。
+> **TMP 陷阱（2026-12-22 实测坐实，高频阻断）**：WorkBuddy 等工具会把 `TMP`/`TEMP` 注入为「会话临时根」的深层子目录，**形态随 shell 而变**——Bash 会话是 POSIX 路径 `/tmp`；PowerShell 会话是 Windows 路径 `C:\Users\<u>\AppData\Roaming\WorkDaddy\client-tmp\<子目录>`。`ocr review`/`ocr scan` 的 `captureWorkspace` 阶段创建临时文件时不认这两类路径，报 **`The system cannot find the path specified.`** 或 **`capture workspace: path not found`**——此时正斜杠 `--repo`、反斜杠 `--repo`、cwd 三种方式**全部无效**（根因不在 `--repo` 而在 `TMP`）。Go 在 Windows 上 `os.TempDir()` 只读 `TMP`（实测 `TMPDIR`/`TEMP` 均无效）。
 >
-> **规避（推荐）**：一律通过 `./scripts/ocr-safe` 包装器调用 ocr（参数原样透传），它自动把 POSIX 绝对路径的 `TMP`/`TEMP` 替换为 Windows 标准临时目录 `$LOCALAPPDATA/Temp`（可用 `OCR_SAFE_TMP` 覆盖）：
+> **规避（强制）**：一律通过 `./scripts/ocr-safe` 包装器调用 ocr（参数原样透传），**禁止直接调 `ocr review`/`ocr scan`**。包装器自动识别两类注入形态（POSIX 绝对路径、含 `client-tmp` 段的 Windows 路径）并替换为 Windows 标准临时目录 `$LOCALAPPDATA/Temp`（可用 `OCR_SAFE_TMP` 覆盖）；用户自定义的其它临时路径原样保留：
 > ```bash
 > bash ./scripts/ocr-safe review --preview --audience agent
 > bash ./scripts/ocr-safe review --provider <P> --format json --audience agent -b "$CTX"
@@ -214,7 +214,7 @@ bash ./scripts/select-provider probe [-c <config>]   # 默认读本技能目录 
 
 ```bash
 # ① OCR 原生审查（外部 Key，广覆盖 + 规则分组）→ 报告 A
-# 注意：统一走 ocr-safe（自动归一化 TMP，规避 capture workspace 的 POSIX 路径报错，见「Windows 路径注意」）
+# 注意：统一走 ocr-safe（自动归一化 TMP 的 POSIX/Windows 两种注入形态，规避 capture workspace 报错，见「Windows 路径注意」）
 bash ./scripts/ocr-safe review --provider <P> --format json --audience agent \
   -b "$CTX" [--repo <target_repo>] [--from <base> --to <head>]   # 工作区省略 --from/--to；单提交用 --commit <hash>
 
@@ -252,7 +252,7 @@ bash ./scripts/ocr-safe review --provider <P> --format json --audience agent -b 
 #### 失败处理（仅 ① `ocr review` 适用）
 实跑遇 401/403 → `bash ./scripts/select-provider mark <P> hard`；遇 429/超时/单日额度耗尽 → `mark <P> soft`；随后试下一个候选。所有候选全失败 → 自动转入「Key 死」降级两路。
 
-> **非 Key 类启动失败（先排除 TMP）**：若报 `The system cannot find the path specified.` / `capture workspace: path not found`，这是 TMP  POSIX 路径问题而非 Key 失效——**不要 mark 任何 provider**，改用 `bash ./scripts/ocr-safe ...` 包装器重跑（见「Windows 路径注意」）。可先用 `bash ./scripts/ocr-safe review --preview` 验证环境（不触发 LLM，exit 0 即正常）。
+> **非 Key 类启动失败（先排除 TMP）**：若报 `The system cannot find the path specified.` / `capture workspace: path not found`，这是 TMP 临时路径问题（POSIX `/tmp` 或 Windows `client-tmp` 深层路径）而非 Key 失效——**不要 mark 任何 provider**，改用 `bash ./scripts/ocr-safe ...` 包装器重跑（见「Windows 路径注意」）。可先用 `bash ./scripts/ocr-safe review --preview` 验证环境（不触发 LLM，exit 0 即正常）。
 
 > **边界（.md 等不支持扩展名）**：若 `preview` 标记 `excluded: unsupported_ext`（仅委托模式场景），沿用委托本质——由宿主直接读取这些文件并审查，再按 `./local/delegate-json-schema.md` 收敛，不走 OCR 文件筛选。
 

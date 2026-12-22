@@ -2,18 +2,20 @@
 # ocr-safe — OCR（Go 二进制）调用的 Windows 临时路径归一化包装器
 # ==========================================================================
 # 背景（2026-12-22 实测，ocr v1.14.17 / Go windows-amd64）：
-#   WorkBuddy 的 Bash 工具把 TMP/TEMP 注入为 POSIX 路径 /tmp（cygpath -m 后是
-#   C:/Users/<u>/AppData/Roaming/WorkDaddy/client-tmp/workbuddy-cn 这类深层路径）。
-#   ocr 的 captureWorkspace 阶段创建临时文件时不认这类路径，报
+#   WorkBuddy 会把 TMP/TEMP 注入为「会话临时根」的深层子目录，形态随 shell 而变：
+#     - Bash 会话：POSIX 路径 /tmp（cygpath -m 后是 .../WorkDaddy/client-tmp/<子目录>）；
+#     - PowerShell 会话：Windows 路径 C:\Users\<u>\AppData\Roaming\WorkDaddy\client-tmp\<子目录>。
+#   ocr 的 captureWorkspace 阶段创建临时文件时不认这两类路径，报
 #   "The system cannot find the path specified." / "capture workspace: path not
 #   found"；正斜杠 --repo / 反斜杠 --repo / cwd 三种方式均无法规避。
 #   实测：TMP 指向 Windows 标准临时目录（%LOCALAPPDATA%/Temp）时 ocr review
 #   --preview 立即 exit 0；指向 WorkDaddy/client-tmp/<子目录> 这类深层路径仍失败。
 #   Go 在 Windows 上 os.TempDir() 只读 TMP（本机构建实测，TMPDIR/TEMP 无效）。
 #
-# 作用：在不改变 ocr 任何参数语义的前提下，把 POSIX 绝对路径的 TMP/TEMP
-#   替换为 Windows 标准临时目录（$LOCALAPPDATA/Temp，可经 OCR_SAFE_TMP 覆盖），
-#   再 exec ocr。非 POSIX 路径（已是 Windows 盘符/相对路径/空值）原样保留。
+# 作用：在不改变 ocr 任何参数语义的前提下，把「WorkBuddy 注入的临时路径」的
+#   TMP/TEMP 替换为 Windows 标准临时目录（$LOCALAPPDATA/Temp，可经 OCR_SAFE_TMP
+#   覆盖），再 exec ocr。识别两类注入形态：POSIX 绝对路径、含 client-tmp 段的
+#   Windows 路径；其它合法路径（标准临时目录 / 用户自定义 / 相对路径 / 空值）原样保留。
 #
 # 用法（替代直接调用 ocr，参数原样透传）：
 #   bash ./scripts/ocr-safe review --preview --audience agent
@@ -26,42 +28,56 @@
 # 覆盖：OCR_SAFE_TMP=<Windows 路径> 可指定替代临时目录（须为 Go 可写目录）。
 #
 # 依赖：bash；Windows 下从 LOCALAPPDATA 推导标准临时目录（无 LOCALAPPDATA 时
-#       回退 cygpath -m /tmp）。非 Windows 环境 POSIX 路径原样保留，不做转换。
+#       回退 TMPDIR 或 /tmp）。非 Windows 环境无 LOCALAPPDATA 时目标为 /tmp。
 # ==========================================================================
 
 set -uo pipefail
 
+# _ocr_safe_target — 归一化目标（Windows 标准临时目录），结果写 stdout
+_ocr_safe_target() {
+  if [[ -n "${OCR_SAFE_TMP:-}" ]]; then
+    printf '%s' "$OCR_SAFE_TMP"
+    return 0
+  fi
+  if [[ -n "${LOCALAPPDATA:-}" ]]; then
+    # LOCALAPPDATA 常为 C:\Users\<u>\AppData\Local，转成正斜杠后拼 Temp
+    local base
+    base="$(cygpath -m "$LOCALAPPDATA" 2>/dev/null || printf '%s' "$LOCALAPPDATA")"
+    printf '%s' "${base%/}/Temp"
+    return 0
+  fi
+  # 非 Windows 环境兜底：POSIX /tmp 原样（由 ocr 在非 Windows 平台自行处理）
+  printf '%s' "${TMPDIR:-/tmp}"
+}
+
 # _ocr_safe_win_tmp <path> — 单个临时目录变量归一化，结果写 stdout
 _ocr_safe_win_tmp() {
   local p="$1"
-  # 仅处理 POSIX 绝对路径（/ 开头且非 // 的 UNC）
-  [[ "$p" == /* && "$p" != //* ]] || { printf '%s' "$p"; return 0; }
 
-  # POSIX 路径来自 WorkBuddy/cygwin 注入，cygpath 映射出的深层 client-tmp 目录
-  # 实测不被 ocr 接受；统一改用 Windows 标准临时目录。
-  local candidate=""
-  if [[ -n "${OCR_SAFE_TMP:-}" ]]; then
-    candidate="$OCR_SAFE_TMP"
-  elif [[ -n "${LOCALAPPDATA:-}" ]]; then
-    # LOCALAPPDATA 常为 C:\Users\<u>\AppData\Local，转成正斜杠后拼 Temp
-    candidate="$(cygpath -m "$LOCALAPPDATA" 2>/dev/null || printf '%s' "$LOCALAPPDATA")"
-    candidate="${candidate%/}/Temp"
+  # 判定是否需要归一化：WorkBuddy 注入的两类形态
+  #   ① POSIX 绝对路径（/ 开头且非 // 的 UNC）
+  #   ② Windows 路径中含 client-tmp 段（正斜杠 / 反斜杠 \ 两种写法均覆盖）
+  # 其它合法路径（标准临时目录 / 用户自定义 / 相对路径 / 空值）原样保留。
+  local need=0
+  if [[ "$p" == /* && "$p" != //* ]]; then
+    need=1
+  elif [[ "$p" == *client-tmp* ]]; then
+    need=1
   fi
+  if [[ "$need" -eq 0 ]]; then
+    printf '%s' "$p"
+    return 0
+  fi
+
+  # 命中注入形态 → 统一改用 Windows 标准临时目录
+  local candidate
+  candidate="$(_ocr_safe_target)"
   if [[ -n "$candidate" && -d "$candidate" ]]; then
     printf '%s' "$candidate"
     return 0
   fi
 
-  # 兜底：cygpath -m 直转（部分环境 client-tmp 可被接受）
-  if command -v cygpath >/dev/null 2>&1; then
-    local w
-    w="$(cygpath -m "$p" 2>/dev/null || true)"
-    if [[ -n "$w" ]]; then
-      printf '%s' "$w"
-      return 0
-    fi
-  fi
-  # 无法转换则原样返回（保留原始语义，由 ocr 自行报错）
+  # 目标目录不可用（罕见）：保留原值，由 ocr 自行报错，不臆造路径
   printf '%s' "$p"
 }
 

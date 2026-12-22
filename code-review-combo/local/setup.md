@@ -51,14 +51,14 @@ export PATH="$PATH:/d/Tools/Assembly/nodejs/node_global:/d/Tools/Assembly/nodejs
 
 ## 3.1 TMP 陷阱自检（关键，2026-12-22 实测）
 
-`ocr` 是 Go 二进制；WorkBuddy 等工具的 Bash 会话常把 `TMP`/`TEMP` 注入为 POSIX 路径 `/tmp`（底层映射到 `.../WorkDaddy/client-tmp/<子目录>` 这类深层路径）。`ocr review`/`ocr scan` 的 `captureWorkspace` 阶段据此创建临时文件，POSIX 路径会导致：
+`ocr` 是 Go 二进制；WorkBuddy 等工具会把 `TMP`/`TEMP` 注入为「会话临时根」的深层子目录，**形态随 shell 而变**：Bash 会话是 POSIX 路径 `/tmp`，PowerShell 会话是 Windows 路径 `C:\Users\<u>\AppData\Roaming\WorkDaddy\client-tmp\<子目录>`。`ocr review`/`ocr scan` 的 `captureWorkspace` 阶段据此创建临时文件，这两类路径都会导致：
 
 ```
 Error: The system cannot find the path specified.
-# 或 capture workspace: path not found
+# 或 capture workspace: path not found / prepare code tools: capture workspace: ...
 ```
 
-**关键点**：此错误与 `--repo` 路径格式无关（正斜杠/反斜杠/cwd 三种方式全部无效），根因在 `TMP`。Go 在 Windows 上 `os.TempDir()` 只读 `TMP`（实测 `TMPDIR`/`TEMP` 均无效）。
+**关键点**：此错误与 `--repo` 路径格式无关（正斜杠/反斜杠/cwd 三种方式全部无效），根因在 `TMP`。Go 在 Windows 上 `os.TempDir()` 只读 `TMP`（实测 `TMPDIR`/`TEMP` 均无效）。已在 PowerShell 原生环境实测：直接 `ocr review` 同样失败，把 `TMP` 改为标准临时目录后立即正常。
 
 **自检**（不触发 LLM，exit 0 即环境正常）：
 
@@ -66,13 +66,13 @@ Error: The system cannot find the path specified.
 bash ./scripts/ocr-safe review --preview --audience agent
 ```
 
-**规避**：统一通过 `./scripts/ocr-safe` 包装器调用 ocr（参数原样透传），它自动把 POSIX 绝对路径的 `TMP`/`TEMP` 替换为 Windows 标准临时目录 `$LOCALAPPDATA/Temp`；可用 `OCR_SAFE_TMP=<Windows 路径>` 覆盖。若必须直接调 `ocr`，先执行：
+**规避（强制）**：统一通过 `./scripts/ocr-safe` 包装器调用 ocr（参数原样透传），**禁止直接调 `ocr review`/`ocr scan`**。包装器自动识别两类注入形态（POSIX 绝对路径、含 `client-tmp` 段的 Windows 路径）并替换为 Windows 标准临时目录 `$LOCALAPPDATA/Temp`；用户自定义的其它临时路径原样保留。可用 `OCR_SAFE_TMP=<Windows 路径>` 覆盖。若必须直接调 `ocr`，先执行：
 
 ```bash
 export TMP="$(cygpath -m "$LOCALAPPDATA")/Temp"   # LOCALAPPDATA 已是 Windows 路径时
 ```
 
-诊断原则：看到 `capture workspace` / `The system cannot find the path` 类错误，**先查 TMP**，不要反复换 `--repo` 格式，也不要误判为 Key 失效而 mark provider。
+诊断原则：看到 `capture workspace` / `The system cannot find the path` 类错误，**先查 TMP**（两种 shell 形态都要查），不要反复换 `--repo` 格式，也不要误判为 Key 失效而 mark provider。
 
 ## 4. LLM 连通性（仅当使用 review / scan 时才需要）
 
