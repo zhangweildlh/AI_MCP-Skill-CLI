@@ -37,6 +37,8 @@ class EBMCalculator:
         # PPV/NPV：给定患病率时用 Bayes 做人群校正，否则用样本比例
         if prevalence is not None:
             self._check_rate(prevalence, "prevalence")
+            if not 0 < prevalence < 1:
+                raise ValueError("患病率必须在 (0,1) 之间；0 或 1 时人群校正失去意义。")
             p_d, p_h = prevalence, 1 - prevalence
             ppv = (sensitivity * p_d) / (sensitivity * p_d + (1 - specificity) * p_h) \
                 if (sensitivity * p_d + (1 - specificity) * p_h) else 0.0
@@ -57,8 +59,8 @@ class EBMCalculator:
             "特异度": round(specificity, 4),
             "PPV": round(ppv, 4),
             "NPV": round(npv, 4),
-            "LR+": round(lr_positive, 4) if lr_positive != float("inf") else "Infinity",
-            "LR-": round(lr_negative, 4) if lr_negative != float("inf") else "Infinity",
+            "LR+": round(lr_positive, 4) if lr_positive != float("inf") else "无穷大（分母为0）",
+            "LR-": round(lr_negative, 4) if lr_negative != float("inf") else "无穷大（分母为0）",
             "准确率": round(accuracy, 4),
             "患病率校正": prevalence if prevalence is not None else "未校正（用样本比例）",
             "解释": self._interpret(sensitivity, specificity),
@@ -73,10 +75,13 @@ class EBMCalculator:
         arr = control_event_rate - experimental_event_rate
         if arr > 0:
             nnt, nnh = round(1 / arr, 1), "不适用（本例为获益）"
+            explanation = f"需治疗约 {nnt} 人可避免 1 例事件"
         elif arr < 0:
             nnt, nnh = "不适用（本例为伤害）", round(1 / abs(arr), 1)
+            explanation = f"实验组风险更高，NNH={nnh}（每 {nnh} 人多 1 例事件），需警惕危害"
         else:
-            nnt, nnh = "Infinity（无差异）", "Infinity（无差异）"
+            nnt, nnh = "无穷大（无差异）", "无穷大（无差异）"
+            explanation = "两组事件率无差异，未见净获益或净伤害"
         return {
             "对照组事件率": control_event_rate,
             "实验组事件率": experimental_event_rate,
@@ -84,14 +89,16 @@ class EBMCalculator:
             "RRR": round(arr / control_event_rate, 4) if control_event_rate > 0 else 0,
             "NNT": nnt,
             "NNH": nnh,
-            "解释": f"需治疗约 {nnt} 人可避免 1 例事件" if isinstance(nnt, (int, float))
-                    else "未见净获益，请核查事件率与证据来源。",
+            "解释": explanation,
             "提示": "NNT<10 通常值得考虑；NNH<NNT 需谨慎。具体数值须标 [待核实] 并由医师核对指南。",
         }
 
     def pretest_to_posttest(self, pretest_prob: float, lr: float) -> Dict:
         """验前概率经似然比换算为验后概率。"""
         self._check_rate(pretest_prob, "pretest")
+        # 边界防护：pretest=1.0 会使 (1-pretest)=0 触发除零；0.0 虽可算但概率为 0 无临床意义。
+        if not 0 < pretest_prob < 1:
+            raise ValueError("验前概率必须在 (0,1) 之间；0 或 1 会使 odds 换算失去意义或除零。")
         if lr <= 0:
             raise ValueError("似然比 LR 必须为正数。")
         pretest_odds = pretest_prob / (1 - pretest_prob)
