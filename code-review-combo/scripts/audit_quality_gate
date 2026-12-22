@@ -18,53 +18,105 @@
 #   bash ./scripts/audit_quality_gate --self-test        # 离线自检（内部 fixture，不依赖外部文件）
 #
 # 退出码：0 = 检查执行完成（含 WARN，advisory 不阻断）；2 = 参数/输入错误。
+#         自检模式：0 = 全部 fixture 判据符合预期；1 = 自检失败。
 # 依赖：bash + node（零第三方依赖，与 scripts/merge_reports 同构）。
+# 单一事源：自检与正式校验共用同一份 auditReport() 实现（本文件内唯一定义），
+#           自检仅替换输入源为内部 fixture，避免「自检绿 ≠ 主校验对」的假绿。
 # ==========================================================================
 
 set -uo pipefail
 
-if [ "${1:-}" = "--self-test" ]; then
+# ---- 公共校验核心（node 进程内唯一定义）---------------------------------
+# 参数：json 文件路径、md 文件路径（可空）、mode（"self-test" 或 "run"）
+# 输出：自检模式打印每 fixture 的 PASS/FAIL 与 SELFTEST 汇总；运行模式打印 PASS/WARN
+run_core() {
   node -e "$(cat <<'NODE'
-const check = require("child_process");
-// 自检：用三组合法/缺陷 fixture 验证判据有判别力
-const cases = [
-  { name: "完整报告", json: { summary: { total_findings:1, files_reviewed:1, confirmed:1, disputed:0, new:0, severity_dist:{critical:0,high:1,medium:0,low:0}, category_dist:{bug:1}, verified_by:{both:1,"ocr-only":0,"delegate-only":0,"review-spd-only":0} }, findings:[{path:"a.go",start_line:10,end_line:10,severity:"high",verified_by:"both",cross_check:"confirmed",comment:"a.go:10 空指针",content:"a.go:10 空指针"}] }, want:0 },
-  { name: "缺 summary 字段", json: { summary: { total_findings:1 }, findings:[] }, want:1 },
-  { name: "critical 无证据锚", json: { summary: { total_findings:1, files_reviewed:1, confirmed:0, disputed:0, new:1, severity_dist:{critical:1,high:0,medium:0,low:0}, category_dist:{bug:1}, verified_by:{both:0,"ocr-only":1,"delegate-only":0,"review-spd-only":0} }, findings:[{path:"a.go",start_line:0,end_line:0,severity:"critical",verified_by:"ocr-only",cross_check:"new",comment:"可能存在问题",content:"可能存在问题"}] }, want:1 },
-];
-function audit(obj) {
+const fs = require("fs");
+const jsonPath = process.argv[1];
+const mdPath = process.argv[2] || "";
+const mode = process.argv[3] || "run";
+
+// ---- 唯一权威校验实现 ----------------------------------------------------
+function auditReport(obj, mdRaw) {
   const warns = [];
   const s = obj && obj.summary;
-  if (!s) return ["Q1 summary 缺失"];
-  for (const k of ["total_findings","files_reviewed","confirmed","disputed","new"]) {
-    if (typeof s[k] !== "number") warns.push("Q1 summary." + k + " 缺失或非数值");
-  }
-  for (const k of ["severity_dist","category_dist","verified_by"]) {
-    if (!s[k] || typeof s[k] !== "object") warns.push("Q1 summary." + k + " 缺失或非对象");
+  if (!s) warns.push("Q1 summary 缺失");
+  else {
+    for (const k of ["total_findings","files_reviewed","confirmed","disputed","new"]) {
+      if (typeof s[k] !== "number") warns.push("Q1 summary." + k + " 缺失或非数值");
+    }
+    for (const k of ["severity_dist","category_dist","verified_by"]) {
+      if (!s[k] || typeof s[k] !== "object") warns.push("Q1 summary." + k + " 缺失或非对象");
+    }
   }
   const findings = Array.isArray(obj.findings) ? obj.findings : [];
-  for (let i=0;i<findings.length;i++) {
-    const f = findings[i];
-    if ((f.severity === "critical" || f.severity === "high") || f.cross_check === "disputed") {
-      const text = (f.comment || "") + " " + (f.content || "");
-      const hasAnchor = /[A-Za-z0-9_./\\-]+:\d+/.test(text) || /\d+/.test(text) || (f.start_line > 0);
-      if (!hasAnchor) warns.push("Q2/Q3 finding#" + i + " " + f.severity + " 缺证据锚");
+  findings.forEach(function (f, i) {
+    const highRisk = f.severity === "critical" || f.severity === "high";
+    const disputed = f.cross_check === "disputed";
+    if (highRisk || disputed) {
+      const text = String(f.comment || "") + " " + String(f.content || "");
+      const hasAnchor = /[A-Za-z0-9_.\/\\-]+:\d+/.test(text) || /\d+/.test(text) || (Number(f.start_line) > 0);
+      if (!hasAnchor) warns.push("Q2/Q3 finding#" + i + " (" + f.severity + "/" + f.cross_check + ") 缺可定位证据锚");
+    }
+  });
+  if (mdRaw) {
+    const cm = mdRaw.match(/coverage_rate[^\d]*(\d+(?:\.\d+)?)\s*%/i);
+    const lm = mdRaw.match(/ledger_closure_rate[^\d]*(\d+(?:\.\d+)?)\s*%/i);
+    if (cm && lm) {
+      const a = Number(cm[1]), b = Number(lm[1]);
+      const hi = Math.max(a,b), lo = Math.min(a,b);
+      if (lo > 0 && hi / lo >= 2) warns.push("Q4 覆盖率双口径冲突: coverage_rate=" + a + "% ledger_closure_rate=" + b + "% 倍差≥2");
     }
   }
   return warns;
 }
-let fail = 0;
-for (const c of cases) {
-  const w = audit(c.json);
-  const got = w.length ? 1 : 0;
-  const ok = got === c.want;
-  console.log((ok ? "PASS" : "FAIL") + " " + c.name + " (want=" + c.want + " got=" + got + ") " + JSON.stringify(w));
-  if (!ok) fail++;
+
+if (mode === "self-test") {
+  // 自检 fixture 全部走同一 auditReport()，与主校验同源
+  const good = { summary: { total_findings:1, files_reviewed:1, confirmed:1, disputed:0, new:0, severity_dist:{critical:0,high:1,medium:0,low:0}, category_dist:{bug:1}, verified_by:{both:1,"ocr-only":0,"delegate-only":0,"review-spd-only":0} }, findings:[{path:"a.go",start_line:10,end_line:10,severity:"high",verified_by:"both",cross_check:"confirmed",comment:"a.go:10 空指针",content:"a.go:10 空指针"}] };
+  const missingSummary = { summary: { total_findings:1 }, findings:[] };
+  const noAnchor = { summary: { total_findings:1, files_reviewed:1, confirmed:0, disputed:0, new:1, severity_dist:{critical:1,high:0,medium:0,low:0}, category_dist:{bug:1}, verified_by:{both:0,"ocr-only":1,"delegate-only":0,"review-spd-only":0} }, findings:[{path:"a.go",start_line:0,end_line:0,severity:"critical",verified_by:"ocr-only",cross_check:"new",comment:"可能存在问题",content:"可能存在问题"}] };
+  const cases = [
+    { name:"完整报告", json:good, md:"", want:0 },
+    { name:"缺 summary 字段", json:missingSummary, md:"", want:1 },
+    { name:"critical 无证据锚", json:noAnchor, md:"", want:1 },
+    { name:"Q4 双口径冲突(倍差2)", json:good, md:"覆盖度账本\ncoverage_rate: 100%\nledger_closure_rate: 50%\n", want:1 },
+    { name:"Q4 不冲突(倍差1)", json:good, md:"覆盖度账本\ncoverage_rate: 100%\nledger_closure_rate: 100%\n", want:0 },
+  ];
+  let fail = 0;
+  for (const c of cases) {
+    const w = auditReport(c.json, c.md);
+    const got = w.length ? 1 : 0;
+    const ok = got === c.want;
+    console.log((ok ? "PASS" : "FAIL") + " " + c.name + " (want=" + c.want + " got=" + got + ") " + JSON.stringify(w));
+    if (!ok) fail++;
+  }
+  console.log("SELFTEST " + (fail ? "FAIL " + fail : "PASS 5/5"));
+  process.exit(fail ? 1 : 0);
 }
-console.log("SELFTEST " + (fail ? "FAIL " + fail : "PASS 3/3"));
-process.exit(fail ? 1 : 0);
+
+let obj;
+try { obj = JSON.parse(fs.readFileSync(jsonPath, "utf8")); }
+catch (e) { console.error("FAIL: 无法解析合并报告 JSON: " + e.message); process.exit(2); }
+let mdRaw = "";
+if (mdPath) {
+  try { mdRaw = fs.readFileSync(mdPath, "utf8"); }
+  catch (e) { console.error("FAIL: 无法读取报告 .md: " + e.message); process.exit(2); }
+}
+const warns = auditReport(obj, mdRaw);
+if (warns.length === 0) {
+  console.log("PASS 审查质量自证校验通过（Q1 四数收尾 / Q2 关闭证据 / Q3 定级可追溯 / Q4 双口径）");
+} else {
+  console.log("WARN 审查质量自证校验发现 " + warns.length + " 项过程性证据缺失（advisory，不阻断、不重判）：");
+  warns.forEach(function (w) { console.log("  - " + w); });
+}
+console.log("（advisory 退出码恒 0；裁决权在 merge_reports 与宿主 Stage3.5）");
 NODE
-)"
+)" "$1" "$2" "$3"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  run_core "" "" "self-test"
   exit $?
 fi
 
@@ -82,60 +134,5 @@ if [ ! -f "$JSON_FILE" ]; then
   exit 2
 fi
 
-node -e "$(cat <<'NODE'
-const fs = require("fs");
-const jsonPath = process.argv[1];
-const mdPath = process.argv[2] || "";
-let obj;
-try { obj = JSON.parse(fs.readFileSync(jsonPath, "utf8")); }
-catch (e) { console.error("FAIL: 无法解析合并报告 JSON: " + e.message); process.exit(2); }
-
-const warns = [];
-const s = obj && obj.summary;
-
-// Q1 四数收尾：summary 必备字段与子结构
-if (!s) warns.push("Q1 summary 缺失");
-else {
-  for (const k of ["total_findings","files_reviewed","confirmed","disputed","new"]) {
-    if (typeof s[k] !== "number") warns.push("Q1 summary." + k + " 缺失或非数值");
-  }
-  for (const k of ["severity_dist","category_dist","verified_by"]) {
-    if (!s[k] || typeof s[k] !== "object") warns.push("Q1 summary." + k + " 缺失或非对象");
-  }
-}
-
-// Q2/Q3 关闭证据 + 定级可追溯
-const findings = Array.isArray(obj.findings) ? obj.findings : [];
-findings.forEach(function (f, i) {
-  const highRisk = f.severity === "critical" || f.severity === "high";
-  const disputed = f.cross_check === "disputed";
-  if (highRisk || disputed) {
-    const text = String(f.comment || "") + " " + String(f.content || "");
-    // 证据锚：行号引用（path:line）、纯数字行号、或 start_line>0
-    const hasAnchor = /[A-Za-z0-9_.\/\\-]+:\d+/.test(text) || /\d+/.test(text) || (Number(f.start_line) > 0);
-    if (!hasAnchor) warns.push("Q2/Q3 finding#" + i + " (" + f.severity + "/" + f.cross_check + ") 缺可定位证据锚");
-  }
-});
-
-// Q4 双口径冲突（若报告 .md 同时给出两个覆盖率且倍差≥2）
-if (mdPath && fs.existsSync(mdPath)) {
-  const md = fs.readFileSync(mdPath, "utf8");
-  const cm = md.match(/coverage_rate[^\d]*(\d+(?:\.\d+)?)\s*%/i);
-  const lm = md.match(/ledger_closure_rate[^\d]*(\d+(?:\.\d+)?)\s*%/i);
-  if (cm && lm) {
-    const a = Number(cm[1]), b = Number(lm[1]);
-    const hi = Math.max(a,b), lo = Math.min(a,b);
-    if (lo > 0 && hi / lo >= 2) warns.push("Q4 覆盖率双口径冲突: coverage_rate=" + a + "% ledger_closure_rate=" + b + "% 倍差≥2");
-  }
-}
-
-if (warns.length === 0) {
-  console.log("PASS 审查质量自证校验通过（Q1 四数收尾 / Q2 关闭证据 / Q3 定级可追溯 / Q4 双口径）");
-} else {
-  console.log("WARN 审查质量自证校验发现 " + warns.length + " 项过程性证据缺失（advisory，不阻断、不重判）：");
-  warns.forEach(function (w) { console.log("  - " + w); });
-}
-console.log("（advisory 退出码恒 0；裁决权在 merge_reports 与宿主 Stage3.5）");
-NODE
-)" "$JSON_FILE" "$MD_FILE"
+run_core "$JSON_FILE" "$MD_FILE" "run"
 exit 0

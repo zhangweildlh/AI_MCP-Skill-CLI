@@ -304,7 +304,9 @@ GATE="$G_ROOT/scripts/audit_quality_gate"
 
 fail=0
 out="$(bash "$GATE" --self-test 2>&1)"
-case "$out" in *"SELFTEST PASS 3/3"*) : ;; *) echo "  (i) FAIL 自检未过: $out"; fail=1;; esac
+case "$out" in *"SELFTEST PASS 5/5"*) : ;; *) echo "  (i) FAIL 自检未过: $out"; fail=1;; esac
+# Q4 判据须在自检中被覆盖（防「自检绿但 Q4 无测试」的假绿回归）
+case "$out" in *"Q4 双口径冲突(倍差2)"*|*"Q4 双口径冲突"*) : ;; *) echo "  (i) FAIL 自检未覆盖 Q4: $out"; fail=1;; esac
 # 反向测试：缺字段报告须命中 WARN（证明判据有判别力）；用 case 匹配避免 grep -q 在 pipefail 下的 SIGPIPE 假阴性
 tmpf="$(mktemp 2>/dev/null)"
 [ -n "$tmpf" ] || { echo "  (i) FAIL mktemp 失败"; exit 1; }
@@ -316,7 +318,7 @@ bash "$GATE" "$tmpf" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] || { echo "  (i) FAIL advisory 退出码非 0: $rc"; fail=1; }
 rm -f "$tmpf"
 
-[ "$fail" -eq 0 ] && echo "  (i) audit_quality_gate advisory: OK (自检 3/3 + WARN 判别力 + 不阻断)"
+[ "$fail" -eq 0 ] && echo "  (i) audit_quality_gate advisory: OK (自检 5/5 含 Q4 + WARN 判别力 + 不阻断)"
 exit "$fail"
 '
 
