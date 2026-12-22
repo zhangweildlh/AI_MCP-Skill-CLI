@@ -259,6 +259,7 @@ gh api repos/zhu1090093659/spec_driven_develop/contents/plugins/spec-driven-deve
 
 | 同步时间 | 子技能 | 上游 SHA / 版本 | 改动摘要 |
 |----------|--------|----------------|----------|
+| 2026-12-22 | **借鉴移植（非上游同步）** | SkillHub `tri-review` v1.7.0（MIT）+ GitHub `csy-csy123/pr-review-agent-council`（理念改写，非逐字复制） | 经 find-skills-enhanced 六层搜索 + github-repo-downloader GitHub API 搜索 + deep-discuss 7 阶段裁决，选择性借鉴「审查过程可自证性」三项方法论：①新增 `local/review-quality-metrics.md`（覆盖度账本双源分离 `self_reported`/`machine_observed`+gaps+四数收尾+双口径冲突；反证据关闭门三态 `confirmed`/`ruled_out`/`open_proof_gap`+关闭句+四类不算反证据；严重度校准 rubric 四档判据+可达性前置+校准自检）；②新增 `scripts/audit_quality_gate`（bash+node 零依赖 advisory 校验器，Q1 四数收尾/Q2 关闭证据/Q3 定级可追溯/Q4 双口径冲突，`--self-test` 三组 fixture，只读不重判不阻断）；③SKILL.md Stage3.5 引用质量镜；④guard.sh 新增 (i) 检查（自检 3/3 + 反向测试 WARN 判别力 + advisory 退出码恒 0）。**未借鉴** 15 闸治理层/双审批门/Debate Loop 动态裁决（违反单一写者+确定性合并+全自动化契约）。验证：guard.sh 全绿（含 (i)）、反向测试注入缺陷后 (i) 如期 FAIL（exit 1）还原后全绿、test_merge_reports/verify_matrix PASS、仓库 smoke 78 OK/0 FATAL、全文件 CR=0、新脚本 mode 100755。 |
 | 2026-12-22 | open-code-review-delegate doc 同步升级 | 上游 `alibaba/open-code-review` @ **v1.14.17**（纯镜像：顶部 HTML 注释镜像声明 + frontmatter `disable-model-invocation: true` 为本地增强，正文可整文件覆盖） | 按 §6.3 例行检查发现上游自 v1.13.3 演进至 v1.14.17（最新 release `v1.14.17`、仓库最新 commit `d4b858c`；本地 `ocr --version` 实测亦 `v1.14.17 (b3d51d12)`）。delegate `SKILL.md` 增量更新：**description 重写**（明确 host-agent 模型复用与 native pipeline 二选一）、**Step 1 新增「跳过 OCR provider 设置与 `ocr llm test`」提示**、`--from` 无 `--to` 时 preview/rule 均默认 `HEAD`、Step 2 `rule` 命令补 range/commit 参数、Step 4 新增「host-driven 行为变化审查」与「删除接口即使无新增行也须关注」、Step 6 新增「识别 review mode 为 delegation」与「material behavior change 独立报告」、Gotchas 改写「No LLM needed on OCR side → Host-driven analysis」、Troubleshooting 补 CLI 未安装时的处理。**JSON Schema（8 类 `category` / 4 类 `severity`）与 `ocr delegate preview/rule --format json` 命令参数均未变化**，对 combo Stage1/Stage3 与 delegate 第三源改造**无破坏影响**。按 §7.5-A 整文件覆盖上游 v1.14.17 正文并补回本地增强（顶部镜像声明 + `disable-model-invocation: true`），`version` 注释实测值同步更新为 v1.14.17；断言式 `diff` 确认与上游 v1.14.17 正文**仅 version 注释 1 处本地增强偏离**。同步更新 README 全文当前态版本引用（§6.1 注意 / §6.4 基线 / §6.7 保全清单① / §7.2 地图 / §7.5 模板）、`SKILL.md` 与 `local/setup.md` 版本引用。回归 `tests/guard.sh` / `tests/test_merge_reports.sh` / `tests/verify_matrix.sh` / 仓库 smoke 全绿。**review-spd 真上游仍冻结 `d5d3477`、combo 副本（fork `35cc1e8`）领先上游，三项融合范式 blob SHA（`3eb0550` / `37e2c6c` / `ca48847`）复核一致，本次均无需跟随。** |
 | 2026-11-20 | **本地增强（非上游同步）** | combo 自有 v1.2.0 | 新增 `audit_target_type` 参数 + 两组本地质量镜（`local/skill-audit-dimensions.md` SA-1~9 / `local/text-rules-audit.md` TR-1~6），支持目录型/单文件型 Skill 审计与文本规则/纪律审计。判据为 combo 自有定义（仅借鉴通用元技能质量模型的分类思想，非任何第三方仓库的代码镜像），零外部技能引用 / 零 URL / 零调用。新增 `tests/verify_matrix.sh`（全场景 S1-S9 × 全边界 B1-B14 离线契约矩阵）与 3 份 fixtures；`guard.sh` 扩展引用存在性；`report-narrative.md` / `coverage.md` 同步登记。架构保真：`merge_reports` / JSON Schema / 三路流水线 / 单一写者 / category:other 全部零改动。 |
 | 2026-10-23 | open-code-review-delegate doc 同步升级 | 上游 `alibaba/open-code-review` @ **v1.13.3**（纯镜像：顶部 HTML 注释镜像声明 + frontmatter `disable-model-invocation: true` 为本地增强，正文可整文件覆盖） | 上游自 v1.12.11 演进至 v1.13.3（含 2026-10-20 提交 `375f64c`；本地 `ocr --version` 实测亦 v1.13.3）。delegate `SKILL.md` 增量更新：**Step 3 取 diff 命令全面硬化**——改为 `git --no-pager diff --no-ext-diff --no-textconv --no-color`（禁用外部 diff 程序 / textconv / 颜色，输出纯补丁）、路径统一加引号；**新增「读上下文」指引**（`git log --oneline` / `git blame` / `git show "<ref>:<path>"`）；**新增大 diff 落盘机制**（`--output="<absolute-diff-file>"` + 分块读全文 + 读后删除 + 失败/超时记 `skipped` + 空输出须回查 preview）。JSON Schema（8 类 `category` / 4 类 `severity`）与 `ocr delegate preview/rule --format json` 命令参数均未变化，对 combo Stage1（ocr 调用）/ Stage3（裁决）与 delegate 第三源改造**无破坏影响**。按 7.5-A 整文件覆盖上游 v1.13.3 正文并补回本地增强（顶部镜像声明 + `disable-model-invocation: true`），`version` 注释中的 CLI 实测值同步更新为 v1.13.3；经 `diff` 确认与上游 v1.13.3 逐字一致（仅 `disable-model-invocation: true` 与 `version` 注释 2 处本地增强偏离）。回归 `tests/guard.sh`（仓库卫生 OK）、`tests/test_merge_reports.sh`（两报告向后兼容 + 三报告 delegate 第三源全 PASS）、`tests/verify_combo.sh`（guard PASS）均通过。**review-spd 真上游仍冻结 `d5d3477`、combo 副本（fork `35cc1e8`）领先上游，三项融合范式 blob SHA（`3eb0550` / `37e2c6c` / `ca48847`）复核一致，本次均无需跟随。** |
@@ -311,7 +312,9 @@ code-review-combo/
 │   └── providers.example.json       【模板，含占位符，进 git】
 ├── scripts/                         【combo 本地·增强脚本】
 │   ├── select-provider              【combo 增强】Stage0 多 Key 选择器；新增 probe 子命令
-│   └── merge_reports                【combo 增强】Stage3 合并；.json+.md、category 8↔5 映射、确定性
+│   ├── merge_reports                【combo 增强】Stage3 合并；.json+.md、category 8↔5 映射、确定性
+│   ├── ocr-safe                     【combo 增强】ocr 调用的 Windows 临时路径归一化包装器（TMP 陷阱规避）
+│   └── audit_quality_gate          【借鉴移植·advisory】审查质量自证校验（四数收尾/关闭证据/定级可追溯；只读不重判不阻断）
 ├── local/                           【combo 本地·集中化增强地】（从上游镜像抽离的指令层）
 │   ├── setup.md                     【本地化】ocr CLI 自动安装 + Win11 PATH + ocr llm test + 两种配置
 │   ├── coverage.md                  【本地化】全面功能覆盖表
@@ -319,6 +322,7 @@ code-review-combo/
 │   ├── super-philosophy.md          【融合·S.U.P.E.R 架构质量镜】10 项评审核查（跨切面维度，MIT 署名，来源 super-philosophy.md @ 3eb0550）
 │   ├── skill-audit-dimensions.md    【本地增强·Skill 结构质量镜】SA-1~9（跨切面维度，目录型/单文件型；按 audit_target_type=skill-dir/skill-file 挂载）
 │   ├── text-rules-audit.md          【本地增强·文本规则质量镜】TR-1~6（跨切面维度，规则/纪律文本；按 audit_target_type=skill-dir/skill-file/text-rules 挂载）
+│   ├── review-quality-metrics.md    【借鉴移植·审查质量自证镜】覆盖度账本（双源分离+gaps）/反证据关闭门（三态）/严重度校准 rubric；advisory 不重判（来源 tri-review v1.7.0 MIT + pr-review-agent-council 理念改写）
 │   └── report-narrative.md          【本地化】人类报告 prompt 模板（只叙事不裁决；含 Verdict 段）
 ├── open-code-review-delegate/       【上游纯镜像】alibaba/open-code-review @ v1.14.17，仅 SKILL.md
 │   └── SKILL.md                     （顶部 6 行中文头部注释声明镜像；跟进即覆盖此文件）
@@ -463,7 +467,8 @@ bash ./tests/test_merge_reports.sh   # 退出码 0 = 合并逻辑未破
 
 ## 八、维护验证清单（每次跟进后必跑）
 
-0. `bash ./tests/guard.sh` 离线卫生守卫通过（引用存在性 / 版本一致 / JSON 合法 / py_compile）—— 无需 ocr / LLM Key，随时可跑。
+0. `bash ./tests/guard.sh` 离线卫生守卫通过（引用存在性 / 版本一致 / JSON 合法 / py_compile / (h) TMP 归一化 / (i) advisory 质量门）—— 无需 ocr / LLM Key，随时可跑。
+0a. `bash ./scripts/audit_quality_gate --self-test` 三组 fixture 全过；对 `merge_reports` 真实产物跑 `bash ./scripts/audit_quality_gate <merged.json> [<report.md>]` 应 PASS（advisory 退出码恒 0，不阻断）。
 1. `ocr delegate preview` 能在目标 Git 仓库跑通（委托模式前置检查通过）。
 2. `review-spd` 的 `scripts/review-context.py` 能收集 git 上下文（branch / commit-range / uncommitted 三种模式）。
 3. combo 三阶段能产出唯一审计报告（人类可读文本 + 结构化 JSON，Schema 与两子技能兼容）。

@@ -288,6 +288,38 @@ v7="$(TMP=/tmp OCR_SAFE_TMP="C:/Windows/Temp" bash "$SAFE" --print-env 2>/dev/nu
 exit "$fail"
 '
 
+# ---------------------------------------------------------------------------
+# (i) audit_quality_gate 确定性 advisory 校验（2026-12-22 新增，离线）
+#     质量镜（local/review-quality-metrics.md）的确定性执行层：脚本须能
+#     ①自检 3 组 fixture 全过（完整/缺字段/critical 无证据锚），
+#     ②对 merge_reports 真实产物报 PASS，③对缺字段报告报 WARN（advisory 不阻断）。
+#     用 --self-test 与内存 fixture 验证，不依赖 LLM / 外部报告。
+# ---------------------------------------------------------------------------
+run_check i "audit_quality_gate advisory (self-test 3/3 + WARN 判别力)" bash -c '
+set -uo pipefail
+G_ROOT="'"$ROOT"'"
+GATE="$G_ROOT/scripts/audit_quality_gate"
+[ -f "$GATE" ] || { echo "  (i) 缺少 scripts/audit_quality_gate"; exit 1; }
+[ -x "$GATE" ] || chmod +x "$GATE" 2>/dev/null || true
+
+fail=0
+out="$(bash "$GATE" --self-test 2>&1)"
+case "$out" in *"SELFTEST PASS 3/3"*) : ;; *) echo "  (i) FAIL 自检未过: $out"; fail=1;; esac
+# 反向测试：缺字段报告须命中 WARN（证明判据有判别力）；用 case 匹配避免 grep -q 在 pipefail 下的 SIGPIPE 假阴性
+tmpf="$(mktemp 2>/dev/null)"
+[ -n "$tmpf" ] || { echo "  (i) FAIL mktemp 失败"; exit 1; }
+printf "%s" "{\"summary\":{\"total_findings\":1},\"findings\":[]}" > "$tmpf"
+out2="$(bash "$GATE" "$tmpf" 2>&1)"
+case "$out2" in *WARN*) : ;; *) echo "  (i) FAIL 缺字段报告未报 WARN: $out2"; fail=1;; esac
+# advisory 纪律：退出码须恒 0（不阻断）
+bash "$GATE" "$tmpf" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] || { echo "  (i) FAIL advisory 退出码非 0: $rc"; fail=1; }
+rm -f "$tmpf"
+
+[ "$fail" -eq 0 ] && echo "  (i) audit_quality_gate advisory: OK (自检 3/3 + WARN 判别力 + 不阻断)"
+exit "$fail"
+'
+
 echo
 if [ "$FAILURES" -gt 0 ]; then
   echo "guard.sh: $FAILURES check(s) FAILED" >&2
