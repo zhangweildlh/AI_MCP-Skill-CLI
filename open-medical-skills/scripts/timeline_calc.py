@@ -87,7 +87,11 @@ def calc_values(points: List[Tuple[str, str]], reference_max: float | None = Non
         "个人基线": baseline,
         "基线偏离": {
             "末值相对基线变化率%": round((last - baseline) / abs(baseline) * 100, 2) if baseline else "无法计算（基线为0）",
-            "判读": "基线偏离信号（须结合临床）" if abs(last - baseline) > 0 and direction != "波动（无单向趋势）" else "无明显单向偏离",
+            "判读": (
+                "基线为0，无法计算相对变化率；请按绝对值与趋势方向判读，不以百分比偏离定性"
+                if not baseline
+                else ("基线偏离信号（须结合临床）" if abs(last - baseline) > 0 and direction != "波动（无单向趋势）" else "无明显单向偏离")
+            ),
         },
         "逐段变化": segments,
         "趋势方向": direction,
