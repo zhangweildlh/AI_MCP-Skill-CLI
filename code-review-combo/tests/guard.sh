@@ -238,6 +238,56 @@ for (const m of mirrors) {
 process.exit(fails === 0 ? 0 : 1);
 '
 
+# ---------------------------------------------------------------------------
+# (h) ocr-safe TMP 归一化（2026-12-22 新增，离线；同日二次修复扩展形态）
+#     根因：WorkBuddy 注入的 TMP/TEMP 是「会话临时根」的深层子目录，形态随 shell 变：
+#       Bash=POSIX /tmp；PowerShell=Windows 路径含 client-tmp 段。
+#     ocr Go 二进制 captureWorkspace 不认两类路径 → "capture workspace: path not found"
+#     / "The system cannot find the path specified."。ocr-safe 须把两类注入形态都转为
+#     Windows 标准临时目录，且对标准临时目录/用户自定义/相对路径原样保留。
+#     用 --print-env 内部模式验证，不 exec ocr、不依赖 LLM。
+# ---------------------------------------------------------------------------
+run_check h "ocr-safe tmp-normalization (POSIX+Windows→Windows / 原样保留 / 覆盖)" bash -c '
+set -uo pipefail
+G_ROOT="'"$ROOT"'"
+SAFE="$G_ROOT/scripts/ocr-safe"
+[ -f "$SAFE" ] || { echo "  (h) 缺少 scripts/ocr-safe"; exit 1; }
+[ -x "$SAFE" ] || chmod +x "$SAFE" 2>/dev/null || true
+
+fail=0
+# 取 --print-env 输出的 TMP 值
+get_tmp() { TMP="$1" TEMP="$1" bash "$SAFE" --print-env 2>/dev/null | sed -n "1s/^TMP=//p"; }
+# 判定是否为 Windows 盘符路径
+is_win_path() { case "$1" in [A-Za-z]:/*|[A-Za-z]:\\*) return 0;; *) return 1;; esac; }
+
+# 1) POSIX 绝对路径须转为 Windows 盘符路径（Bash 注入形态）
+v1="$(get_tmp /tmp)"
+is_win_path "$v1" || { echo "  (h) FAIL POSIX /tmp 未转为 Windows 路径: [$v1]"; fail=1; }
+# 2) Windows 深层 client-tmp 正斜杠（PowerShell 注入形态的一种）须转为标准临时目录
+v2="$(get_tmp "C:/Users/tester/AppData/Roaming/WorkDaddy/client-tmp/sess")"
+is_win_path "$v2" || { echo "  (h) FAIL Windows client-tmp 未归一化: [$v2]"; fail=1; }
+case "$v2" in *client-tmp*) echo "  (h) FAIL Windows client-tmp 归一化后仍含 client-tmp: [$v2]"; fail=1;; esac
+# 3) Windows 深层 client-tmp 反斜杠（PowerShell 原生形态）须转为标准临时目录
+v3="$(get_tmp "C:\\Users\\tester\\AppData\\Roaming\\WorkDaddy\\client-tmp\\sess")"
+is_win_path "$v3" || { echo "  (h) FAIL Windows 反斜杠 client-tmp 未归一化: [$v3]"; fail=1; }
+case "$v3" in *client-tmp*) echo "  (h) FAIL 反斜杠 client-tmp 归一化后仍含: [$v3]"; fail=1;; esac
+# 4) 标准临时目录原样保留
+v4="$(get_tmp "C:/Users/tester/AppData/Local/Temp")"
+[ "$v4" = "C:/Users/tester/AppData/Local/Temp" ] || { echo "  (h) FAIL 标准临时目录被改写: [$v4]"; fail=1; }
+# 5) 用户自定义 Windows 路径（非 client-tmp）原样保留（契约保真：不越界覆盖）
+v5="$(get_tmp "D:/my_custom_tmp")"
+[ "$v5" = "D:/my_custom_tmp" ] || { echo "  (h) FAIL 用户自定义路径被改写: [$v5]"; fail=1; }
+# 6) 相对路径原样保留
+v6="$(get_tmp reltmp)"
+[ "$v6" = "reltmp" ] || { echo "  (h) FAIL 相对路径被改写: [$v6]"; fail=1; }
+# 7) OCR_SAFE_TMP 覆盖生效
+v7="$(TMP=/tmp OCR_SAFE_TMP="C:/Windows/Temp" bash "$SAFE" --print-env 2>/dev/null | sed -n "1s/^TMP=//p")"
+[ "$v7" = "C:/Windows/Temp" ] || { echo "  (h) FAIL OCR_SAFE_TMP 覆盖未生效: [$v7]"; fail=1; }
+
+[ "$fail" -eq 0 ] && echo "  (h) ocr-safe tmp-normalization: OK (7 用例)"
+exit "$fail"
+'
+
 echo
 if [ "$FAILURES" -gt 0 ]; then
   echo "guard.sh: $FAILURES check(s) FAILED" >&2

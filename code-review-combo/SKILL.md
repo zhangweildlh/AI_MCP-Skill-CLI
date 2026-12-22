@@ -16,7 +16,7 @@ metadata:
 
 > **调用约定**：本技能不通过 Skill 工具单独激活任一子技能，而是**直接读取子目录的 SKILL.md 并按其指令执行**（子技能未单独安装）。请勿在本技能运行时再单独触发 open-code-review-delegate 或 review-spd，避免重复与结论冲突。
 
-> **一句话地图（本地化与定制）**：本技能的本地化增强（自动安装、功能覆盖表、委托宿主 JSON Schema 包装、人类报告 prompt）统一集中在 `./local/` 目录；内嵌的两个子技能中，`./open-code-review-delegate/` 是上游 alibaba/open-code-review @ v1.13.3 的**纯镜像**，`./review-spd/` 是其 fork `zhangweildlh/spec_driven_develop` @ `35cc1e8` 的 **JSON 输出覆盖层**（非纯镜像，原因见该文件头部注释）。本地化与定制全貌详见 README「本地化与定制地图」章节。
+> **一句话地图（本地化与定制）**：本技能的本地化增强（自动安装、功能覆盖表、委托宿主 JSON Schema 包装、人类报告 prompt）统一集中在 `./local/` 目录；内嵌的两个子技能中，`./open-code-review-delegate/` 是上游 alibaba/open-code-review @ v1.14.17 的**纯镜像**，`./review-spd/` 是其 fork `zhangweildlh/spec_driven_develop` @ `35cc1e8` 的 **JSON 输出覆盖层**（非纯镜像，原因见该文件头部注释）。本地化与定制全貌详见 README「本地化与定制地图」章节。
 
 ## 自动激活关键词
 
@@ -89,11 +89,21 @@ Stage1 并行跑三路：`ocr review`（外部 Key，广覆盖 + 规则分组）
 - 仍失败才判定异常，暂停等用户确认
 - **禁止**直接判定「该目录不是 git 仓库」
 
-#### Windows 路径注意
+#### Windows 路径注意（含 TMP 陷阱）
 
 `ocr` 为 Go 二进制，不识别 POSIX 风格路径。Windows 下推荐：
 - cwd 方式：在目标仓库目录内直接运行 `ocr review`/`ocr scan`（不传 `--repo`）
 - 或给 `--repo` 传 **Windows 绝对路径**（如 `D:\path\to\repo`）
+
+> **TMP 陷阱（2026-12-22 实测坐实，高频阻断）**：WorkBuddy 等工具会把 `TMP`/`TEMP` 注入为「会话临时根」的深层子目录，**形态随 shell 而变**——Bash 会话是 POSIX 路径 `/tmp`；PowerShell 会话是 Windows 路径 `C:\Users\<u>\AppData\Roaming\WorkDaddy\client-tmp\<子目录>`。`ocr review`/`ocr scan` 的 `captureWorkspace` 阶段创建临时文件时不认这两类路径，报 **`The system cannot find the path specified.`** 或 **`capture workspace: path not found`**——此时正斜杠 `--repo`、反斜杠 `--repo`、cwd 三种方式**全部无效**（根因不在 `--repo` 而在 `TMP`）。Go 在 Windows 上 `os.TempDir()` 只读 `TMP`（实测 `TMPDIR`/`TEMP` 均无效）。
+>
+> **规避（强制）**：一律通过 `./scripts/ocr-safe` 包装器调用 ocr（参数原样透传），**禁止直接调 `ocr review`/`ocr scan`**。包装器自动识别两类注入形态（POSIX 绝对路径、含 `client-tmp` 段的 Windows 路径）并替换为 Windows 标准临时目录 `$LOCALAPPDATA/Temp`（可用 `OCR_SAFE_TMP` 覆盖）；用户自定义的其它临时路径原样保留：
+> ```bash
+> bash ./scripts/ocr-safe review --preview --audience agent
+> bash ./scripts/ocr-safe review --provider <P> --format json --audience agent -b "$CTX"
+> bash ./scripts/ocr-safe scan --format json --audience agent
+> ```
+> 若必须直接调 `ocr`，则先 `export TMP="$LOCALAPPDATA/Temp"`（`LOCALAPPDATA` 为 Windows 风格时用 `cygpath -m` 转正斜杠）。详见 `./local/setup.md` §3.1。**判定**：能跑 `ocr review --preview` 且 exit 0 即环境正常；报上述错误即 TMP 问题，不要用 `--repo` 三种方式反复试。
 
 ### Stage0：select-provider 选择器（先 `probe` 判定 Key 活/死）
 
@@ -204,7 +214,8 @@ bash ./scripts/select-provider probe [-c <config>]   # 默认读本技能目录 
 
 ```bash
 # ① OCR 原生审查（外部 Key，广覆盖 + 规则分组）→ 报告 A
-ocr review --provider <P> --format json --audience agent \
+# 注意：统一走 ocr-safe（自动归一化 TMP 的 POSIX/Windows 两种注入形态，规避 capture workspace 报错，见「Windows 路径注意」）
+bash ./scripts/ocr-safe review --provider <P> --format json --audience agent \
   -b "$CTX" [--repo <target_repo>] [--from <base> --to <head>]   # 工作区省略 --from/--to；单提交用 --commit <hash>
 
 # ② delegate 平等主审（host LLM 独立全量主审，零外部 Key 依赖）→ 报告 A'
@@ -233,7 +244,7 @@ probe exit 2 时**跳过 ① `ocr review`**，仅并行跑：
 #### 系统性业务上下文注入 `-b`（关键杠杆）
 三路**共用同一段** `-b/--background "<业务上下文>"`（一次撰写、三路同食）：
 ```bash
-ocr review --provider <P> --format json --audience agent -b "$CTX" ...
+bash ./scripts/ocr-safe review --provider <P> --format json --audience agent -b "$CTX" ...
 # delegate / review-spd 在各自指令中同样接收 $CTX（见 ./local/delegate-json-schema.md 与 Stage2）
 ```
 `$CTX` 应描述：模块用途、关键不变量、历史雷区、本次改动意图。v1.9.5 实测：有业务上下文时误报率显著下降、真阳性召回上升。
@@ -241,11 +252,13 @@ ocr review --provider <P> --format json --audience agent -b "$CTX" ...
 #### 失败处理（仅 ① `ocr review` 适用）
 实跑遇 401/403 → `bash ./scripts/select-provider mark <P> hard`；遇 429/超时/单日额度耗尽 → `mark <P> soft`；随后试下一个候选。所有候选全失败 → 自动转入「Key 死」降级两路。
 
+> **非 Key 类启动失败（先排除 TMP）**：若报 `The system cannot find the path specified.` / `capture workspace: path not found`，这是 TMP 临时路径问题（POSIX `/tmp` 或 Windows `client-tmp` 深层路径）而非 Key 失效——**不要 mark 任何 provider**，改用 `bash ./scripts/ocr-safe ...` 包装器重跑（见「Windows 路径注意」）。可先用 `bash ./scripts/ocr-safe review --preview` 验证环境（不触发 LLM，exit 0 即正常）。
+
 > **边界（.md 等不支持扩展名）**：若 `preview` 标记 `excluded: unsupported_ext`（仅委托模式场景），沿用委托本质——由宿主直接读取这些文件并审查，再按 `./local/delegate-json-schema.md` 收敛，不走 OCR 文件筛选。
 
 > **非 Git 目标**：① 改为 `ocr scan`（以目标目录为 cwd 运行；默认 whole，或 `--path <相对子路径>`，**绝不用绝对路径**）：
 > ```bash
-> cd <target_folder> && ocr scan --provider <P> --format json --audience agent -b "$CTX" [--path <相对子路径>]
+> cd <target_folder> && bash <combo>/scripts/ocr-safe scan --provider <P> --format json --audience agent -b "$CTX" [--path <相对子路径>]
 > ```
 > 若 Stage0 probe 全死或 ① 实跑全失败 → 走「通用非 Git 委托分支」兜底（宿主直读文件审查，与 git 无关），不报错退出。
 
