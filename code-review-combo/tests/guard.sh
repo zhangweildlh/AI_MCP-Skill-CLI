@@ -238,6 +238,44 @@ for (const m of mirrors) {
 process.exit(fails === 0 ? 0 : 1);
 '
 
+# ---------------------------------------------------------------------------
+# (h) ocr-safe TMP 归一化（2026-12-22 新增，离线）
+#     根因：WorkBuddy Bash 注入 TMP=/tmp（POSIX），ocr Go 二进制 captureWorkspace
+#     不认 → "capture workspace: path not found"。ocr-safe 须把 POSIX 绝对路径
+#     转为 Windows 标准临时目录，且对 Windows 路径/相对路径原样保留。
+#     用 --print-env 内部模式验证，不 exec ocr、不依赖 LLM。
+# ---------------------------------------------------------------------------
+run_check h "ocr-safe tmp-normalization (POSIX→Windows / 原样保留 / 覆盖)" bash -c '
+set -uo pipefail
+G_ROOT="'"$ROOT"'"
+SAFE="$G_ROOT/scripts/ocr-safe"
+[ -f "$SAFE" ] || { echo "  (h) 缺少 scripts/ocr-safe"; exit 1; }
+[ -x "$SAFE" ] || chmod +x "$SAFE" 2>/dev/null || true
+
+fail=0
+# 取 --print-env 输出的 TMP 值
+get_tmp() { TMP="$1" TEMP="$1" bash "$SAFE" --print-env 2>/dev/null | sed -n "1s/^TMP=//p"; }
+
+# 1) POSIX 绝对路径须转为 Windows 盘符路径（不再含 /tmp）
+v1="$(get_tmp /tmp)"
+case "$v1" in
+  [A-Za-z]:/*|[A-Za-z]:\\*) : ;;
+  *) echo "  (h) FAIL POSIX /tmp 未转为 Windows 路径: [$v1]"; fail=1;;
+esac
+# 2) Windows 路径原样保留
+v2="$(get_tmp "C:/Users/tester/AppData/Local/Temp")"
+[ "$v2" = "C:/Users/tester/AppData/Local/Temp" ] || { echo "  (h) FAIL Windows 路径被改写: [$v2]"; fail=1; }
+# 3) 相对路径原样保留
+v3="$(get_tmp reltmp)"
+[ "$v3" = "reltmp" ] || { echo "  (h) FAIL 相对路径被改写: [$v3]"; fail=1; }
+# 4) OCR_SAFE_TMP 覆盖生效
+v4="$(TMP=/tmp OCR_SAFE_TMP="C:/Windows/Temp" bash "$SAFE" --print-env 2>/dev/null | sed -n "1s/^TMP=//p")"
+[ "$v4" = "C:/Windows/Temp" ] || { echo "  (h) FAIL OCR_SAFE_TMP 覆盖未生效: [$v4]"; fail=1; }
+
+[ "$fail" -eq 0 ] && echo "  (h) ocr-safe tmp-normalization: OK (4 用例)"
+exit "$fail"
+'
+
 echo
 if [ "$FAILURES" -gt 0 ]; then
   echo "guard.sh: $FAILURES check(s) FAILED" >&2
