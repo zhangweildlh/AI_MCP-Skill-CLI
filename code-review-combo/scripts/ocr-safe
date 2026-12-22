@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# ocr-safe — OCR（Go 二进制）调用的 Windows 临时路径归一化包装器
+# ==========================================================================
+# 背景（2026-12-22 实测，ocr v1.14.17 / Go windows-amd64）：
+#   WorkBuddy 的 Bash 工具把 TMP/TEMP 注入为 POSIX 路径 /tmp（cygpath -m 后是
+#   C:/Users/<u>/AppData/Roaming/WorkDaddy/client-tmp/workbuddy-cn 这类深层路径）。
+#   ocr 的 captureWorkspace 阶段创建临时文件时不认这类路径，报
+#   "The system cannot find the path specified." / "capture workspace: path not
+#   found"；正斜杠 --repo / 反斜杠 --repo / cwd 三种方式均无法规避。
+#   实测：TMP 指向 Windows 标准临时目录（%LOCALAPPDATA%/Temp）时 ocr review
+#   --preview 立即 exit 0；指向 WorkDaddy/client-tmp/<子目录> 这类深层路径仍失败。
+#   Go 在 Windows 上 os.TempDir() 只读 TMP（本机构建实测，TMPDIR/TEMP 无效）。
+#
+# 作用：在不改变 ocr 任何参数语义的前提下，把 POSIX 绝对路径的 TMP/TEMP
+#   替换为 Windows 标准临时目录（$LOCALAPPDATA/Temp，可经 OCR_SAFE_TMP 覆盖），
+#   再 exec ocr。非 POSIX 路径（已是 Windows 盘符/相对路径/空值）原样保留。
+#
+# 用法（替代直接调用 ocr，参数原样透传）：
+#   bash ./scripts/ocr-safe review --preview --audience agent
+#   bash ./scripts/ocr-safe review --provider <P> --format json --audience agent -b "$CTX"
+#   bash ./scripts/ocr-safe scan --format json --audience agent
+#
+# 内部测试模式（不 exec ocr）：
+#   TMP=/tmp bash ./scripts/ocr-safe --print-env   # 打印归一化后的 TMP/TEMP
+#
+# 覆盖：OCR_SAFE_TMP=<Windows 路径> 可指定替代临时目录（须为 Go 可写目录）。
+#
+# 依赖：bash；Windows 下从 LOCALAPPDATA 推导标准临时目录（无 LOCALAPPDATA 时
+#       回退 cygpath -m /tmp）。非 Windows 环境 POSIX 路径原样保留，不做转换。
+# ==========================================================================
+
+set -uo pipefail
+
+# _ocr_safe_win_tmp <path> — 单个临时目录变量归一化，结果写 stdout
+_ocr_safe_win_tmp() {
+  local p="$1"
+  # 仅处理 POSIX 绝对路径（/ 开头且非 // 的 UNC）
+  [[ "$p" == /* && "$p" != //* ]] || { printf '%s' "$p"; return 0; }
+
+  # POSIX 路径来自 WorkBuddy/cygwin 注入，cygpath 映射出的深层 client-tmp 目录
+  # 实测不被 ocr 接受；统一改用 Windows 标准临时目录。
+  local candidate=""
+  if [[ -n "${OCR_SAFE_TMP:-}" ]]; then
+    candidate="$OCR_SAFE_TMP"
+  elif [[ -n "${LOCALAPPDATA:-}" ]]; then
+    # LOCALAPPDATA 常为 C:\Users\<u>\AppData\Local，转成正斜杠后拼 Temp
+    candidate="$(cygpath -m "$LOCALAPPDATA" 2>/dev/null || printf '%s' "$LOCALAPPDATA")"
+    candidate="${candidate%/}/Temp"
+  fi
+  if [[ -n "$candidate" && -d "$candidate" ]]; then
+    printf '%s' "$candidate"
+    return 0
+  fi
+
+  # 兜底：cygpath -m 直转（部分环境 client-tmp 可被接受）
+  if command -v cygpath >/dev/null 2>&1; then
+    local w
+    w="$(cygpath -m "$p" 2>/dev/null || true)"
+    if [[ -n "$w" ]]; then
+      printf '%s' "$w"
+      return 0
+    fi
+  fi
+  # 无法转换则原样返回（保留原始语义，由 ocr 自行报错）
+  printf '%s' "$p"
+}
+
+# 归一化 TMP / TEMP（Go 在 Windows 实测只读 TMP，但 TEMP 一并处理以跨版本稳健）
+if [[ -n "${TMP:-}" ]]; then
+  TMP="$(_ocr_safe_win_tmp "$TMP")"
+  export TMP
+fi
+if [[ -n "${TEMP:-}" ]]; then
+  TEMP="$(_ocr_safe_win_tmp "$TEMP")"
+  export TEMP
+fi
+
+# 内部测试模式：打印归一化结果（键=值），不 exec ocr
+if [[ "${1:-}" == "--print-env" ]]; then
+  printf 'TMP=%s\n' "${TMP:-}"
+  printf 'TEMP=%s\n' "${TEMP:-}"
+  exit 0
+fi
+
+exec ocr "$@"
