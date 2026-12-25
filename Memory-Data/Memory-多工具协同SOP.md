@@ -34,7 +34,7 @@ file_number: 6
 
 > 工具本身的接入方式、清单与适用边界见 [`## 5-2 codebase-memory-mcp 本地代码知识图谱（经 dynamic-mcp 接入）`](file:///D:/Documents/AI_MCP-Skill-CLI/Memory-Data/Memory-入口能力与图谱.md#5-2-codebase-memory-mcp-本地代码知识图谱经-dynamic-mcp-接入)（单向引用，不重述；本文件只描述多工具按步骤协同）。
 
-**当前已连接分组（以 list_groups 实测为准）**：Everything-search（文件名/全文检索）、codebase-memory-mcp（代码图谱/影响面）、firecrawl-mcp（联网检索/抓取）、sequential-thinking（分步推理）、filesystem（本地文件读写）、TickTick（待办）。
+**分组示例快照（非运行期权威）**：Everything-search（文件名/全文检索）、codebase-memory-mcp（代码图谱/影响面）、firecrawl-mcp（联网检索/抓取）、sequential-thinking（分步推理）、filesystem（本地文件读写）、TickTick（待办）。运行期可用分组**一律以会话首条消息 `list_groups` 实测返回为准**（见 [`## 5-1 Dynamic-mcp统一能力入口`](file:///D:/Documents/AI_MCP-Skill-CLI/Memory-Data/Memory-入口能力与图谱.md#5-1-dynamic-mcp统一能力入口)），不得据本快照推断当前连接状态。
 
 1. **并行执行**：快速定位工具（Everything-search）+ 深度分析工具（codebase-memory-mcp 图谱）
 2. **验证链**：初步结果 → 二次确认 → 语义验证 → 上下文扩展
