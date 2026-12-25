@@ -395,7 +395,7 @@ file_number: 3
 
 > 用户明确要求：把"`github-personal-manager` 技能自动激活"加入常驻记忆。凡涉及 GitHub 仓库/项目/代码操作的任务，主 Agent 必须在动手前先判断是否已激活该技能。
 >
-> 本规则作为 GitHub 工作流总闸门，逻辑上前置（位于路径核验等模块/工作流章节之前）。各工作流在启动前均须先激活本技能。
+> 本规则作为 GitHub 工作流总闸门，逻辑上前置（位于各工作流具体步骤之前；排在 SOUL.md「一、会话启动」三步之后、多任务前置解构阶段内）。各工作流在启动前均须先激活本技能；激活后进入具体工作流的第一个动作仍是路径核验（见 [`## 2-1 路径核验`](file:///D:/Documents/AI_MCP-Skill-CLI/Memory-Data/Memory-代码纪律与Git操作.md#2-1-路径核验)），同一路径核验结果在本消息内复用，不重复扫描。
 
 ### 3-6-1 激活判定
 
@@ -619,7 +619,7 @@ GitHub 读取/搜索/操作请求 → 是否 gh 能力覆盖？
 ### 3-9-6 阶段 5 收尾同步与清理
 
 - `git switch main && git pull upstream main && git push origin main`
-- `git branch -d feat/<topic>`（本地）+ `git push origin --delete feat/<topic>`（fork 远程分支）
+- `git branch -d feat/<topic>`（本地）+ `git push origin --delete feat/<topic>`（fork 远程分支）；两项均属删除类动作，须先按 [`### 3-13-3 强门禁（删除专属）`](#3-13-3-强门禁删除专属) 列出清单与合并 / PR open 状态、暂停等用户确认后方可执行，不得并入常规收尾自动执行。
 
 ### 3-9-7 硬约束
 
@@ -1426,7 +1426,7 @@ git fetch upstream && git rebase upstream/main feat/<topic> && git push --force-
 3. **确认后删除执行**：
 
 - 含中文/非 ASCII 路径一律用 `Remove-Item -LiteralPath`（PowerShell），**禁** Git Bash `rm -rf` 父目录（防路径截断误删）。
-- 优先移入回收站/废纸篓而非永久删；确需永久删时单路径、小批量（≤10）逐批并逐批核验。
+- 删除方式遵循 [`### 1-3-6 自动化沙箱禁止回收站操作（文件清理类任务须知）`](file:///D:/Documents/AI_MCP-Skill-CLI/Memory-Data/Memory-全局禁令与环境约束.md#1-3-6-自动化沙箱禁止回收站操作文件清理类任务须知)：自动化会话内禁止尝试 COM / `Add-Type` 回收站接口，改为引导用户在文件资源管理器手动右键删除到回收站，或先复制到备份区再删除原目录（须用户二次授权）；确认后按单路径、小批量（≤10）逐批并逐批核验。
 - **绝不触碰受保护清单**（受保护对象清单见下节）：`.git/`、源码目录（`src/` 等）、配置/依赖、`README.md`/`LICENSE`/`CHANGELOG.md`、`.github/`（CI）、`.workbuddy/`（项目记忆库，禁止删除）、冒烟测试文件。
 4. **范围边界**：本流程仅覆盖"清理工区"语义下的**文件**清理；远程仓库 / CI / 发版动作不在此流程内。
 
