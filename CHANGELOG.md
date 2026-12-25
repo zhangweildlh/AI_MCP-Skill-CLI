@@ -1,5 +1,11 @@
 ---
 
+## [2026-12-25]
+
+### Changed
+- **dir/Workbuddy专属/wechat-article-to-ima：基于卡片 A 与续跑守护实跑证据优化四套引导词，并完成双态闭环**：实跑卡片 A 与 A/B/C 续跑守护，定位 6 项文档/代码/报告口径落差（report 的 closed=true 不覆盖关键词覆盖层；A/B/C 缺 --verify-batch 门禁；--search 描述过时；有头浏览器与 Cookie 预检门控缺失；F4a 熔断未收敛全部未搜词；守护缺 nextRetryAt 冷却与跨卡全局熔断短路）。四套引导词按实跑证据校准，契约门禁 174/174、反向门禁 19/19 全绿；经 worktree → commit → push → PR #280（CI 全绿）→ 合并 main（f7581f8），清理工作树与本地/远端分支、stash 后，经 §7.7 唯一入口从 fresh main blob 覆盖部署，29/29 三项判据全过、部署态专有物 ima_credentials.json 保留。§7.2 实测列由唯一生成器复采：29 文件 / 523692 B / 7524 行 / 0 CR / 聚合 md5 4366c29a…。
+
+
 ## [2026-12-22]
 
 ### Fixed
