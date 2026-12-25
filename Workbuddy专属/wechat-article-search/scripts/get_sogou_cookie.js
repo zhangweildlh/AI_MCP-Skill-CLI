@@ -34,7 +34,10 @@ const TARGET_ORIGIN = 'https://weixin.sogou.com';
 // SUV 为搜狗反爬熔断的关键会话级访客标识——实测中仅访问搜索结果页直提通常只得 SUV，
 // 而缺 SNUID/SUID 或 SUV 任一即视为残缺：残缺 Cookie 流入检索会稳定触发搜狗反爬验证码（E3 根因）。
 // 故完整性校验强制要求三者齐全；缺失任一即以退出码 3 拦截，避免下游把残缺凭据当作可用 Cookie 误用。
+// 注：SUV 为搜狗反爬熔断的关键会话级访客标识，缺失即触发反爬，故与 SNUID/SUID 一并强制。
+// 实测：搜狗 Cookie 中 SUID 常以 `cuid` 形式出现（.sogou.com 域），需兼容该别名。
 const KEY_COOKIE_NAMES = ['SNUID', 'SUID', 'SUV'];
+const SUID_ALIASES = ['SUID', 'cuid'];
 
 /**
  * 纯函数：判断一组按名称去重后的 Cookie（Map<name, {name, value}>）是否含全部关键键。
@@ -43,7 +46,13 @@ const KEY_COOKIE_NAMES = ['SNUID', 'SUID', 'SUV'];
  * @returns {{ complete: boolean, missingKeys: string[] }}
  */
 function evaluateKeyCookies(seen) {
-  const missingKeys = KEY_COOKIE_NAMES.filter((n) => !seen.has(n));
+  const missingKeys = KEY_COOKIE_NAMES.filter((n) => {
+    if (n === 'SUID') {
+      // SUID 可由 SUID 或 cuid 任一满足
+      return !seen.has('SUID') && !seen.has('cuid');
+    }
+    return !seen.has(n);
+  });
   return { complete: missingKeys.length === 0, missingKeys };
 }
 
@@ -94,7 +103,13 @@ class CdpWs {
       if (buf.length < offset + 8) return false;
       const hi = buf.readUInt32BE(offset);
       const lo = buf.readUInt32BE(offset + 4);
-      len = hi * 2 ** 32 + lo;
+      // ⚠️ 2026-11-16 加固：hi * 2**32 + lo 在 hi >= 2**21 时超出 Number.MAX_SAFE_INTEGER
+      //   → 静默精度丢失 → 帧长度解析错误。此处显式拦截（CDP 消息实际远小于该量级，属防御性检查）。
+      const len64 = hi * 2 ** 32 + lo;
+      if (!Number.isSafeInteger(len64)) {
+        throw new Error('帧长度超出安全整数范围（hi=' + hi + '），拒绝解析该帧');
+      }
+      len = len64;
       offset += 8;
     }
     let maskKey = null;
@@ -288,6 +303,9 @@ function probePort(port) {
           const info = JSON.parse(d);
           const ua = (info && info['User-Agent']) || '';
           // UA 为空或含 WorkBuddy/Electron → 跳过（9222 上的 WorkBuddy 自身 Electron 调试实例）
+          // 说明：/electron/i 为**泛化兜底**判据——WorkBuddy 自身必含 workbuddy，但其它 Electron 壳
+          //   （非 WorkBuddy）同样不是可用的真实浏览器，故一并拒掉。实测 360Chrome 的 UA 不含
+          //   Electron，不受此判据影响（9223 可正常命中）。
           if (!ua || /workbuddy|electron/i.test(ua)) {
             resolve(0);
           } else {
@@ -372,7 +390,8 @@ async function main() {
           // ---- 阶段 3：读取目标域 Cookie（含 HttpOnly）----
           try {
             await ws.send('Network.enable', {});
-            const result = await ws.send('Network.getCookies', { urls: [TARGET_ORIGIN + '/'] });
+            // 查询多个相关 URL 以获取所有域的 Cookie（SNUID 在 www.sogou.com，SUV/cuid 在 .sogou.com）
+            const result = await ws.send('Network.getCookies', { urls: ['https://weixin.sogou.com/', 'https://www.sogou.com/', 'https://www.sogou.com/iweixin?query=test'] });
             const cookies = result.cookies || [];
             if (cookies.length === 0) {
               console.error(`[提示] 当前调试浏览器 profile 尚未访问过 ${TARGET_ORIGIN}（Cookie 库为空）。`);
@@ -418,7 +437,8 @@ async function main() {
     }
   }
 
-  // 退出码在 finally 之后再设置，确保 WebSocket 已优雅关闭
+  // 退出码在 finally 之后再**使用**（exitCode 实际在各分支内已设置；此处保证 WebSocket 已优雅关闭
+  //   —— finally 只做清理，不修改 exitCode，注释原表述「之后再设置」与实际不符，已更正）
   if (exitCode !== 0) process.exit(exitCode);
 }
 

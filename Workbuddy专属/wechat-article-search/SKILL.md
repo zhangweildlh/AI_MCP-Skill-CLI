@@ -37,7 +37,7 @@ metadata:
 1. 确认检索要素：与用户确认关键词与返回数量（默认 10，最大 50）；若用户关注时间窗，确认最近 N 天。
 2. 获取 Cookie（优先路径）：通过 chrome-devtools 驱动支持 CDP 远程调试的 Chrome / Chromium 内核浏览器（例如 360Chrome）取得 `weixin.sogou.com` 的 Cookie。
    1. 经 chrome-devtools 激活调试浏览器（其 `start.cjs` 会自动探测真实调试端口并写入 `local-config.json` 的 `debugPort`；本机实测常为 9223 而非 9222），调试实例随即就绪；脚本 `get_sogou_cookie.js` 会自动探测 9222~9240 或读取 `SOGOU_CDP_PORT` 环境变量定位该实例。
-   2. 用 chrome-devtools 驱动浏览器访问 `weixin.sogou.com` 搜索页；若跳转验证页，提示用户在浏览器窗口中**手动完成人机验证**（自动化无法过码且不合规），验证通过后 Cookie 写入浏览器存储。**关于「先访问 `weixin.sogou.com` 首页完成一次正常浏览再进搜索页」的补充修正（2026-11-13 实测）**：实测 `SUV`（关键 Cookie 之一，搜狗会话级访客标识）由搜狗主域 `www.sogou.com` 种下，**仅访问 `weixin.sogou.com` 首页并不足以保证 `SNUID/SUID/SUV` 三键齐全**（残缺 Cookie 检索仍会被反爬拦截）。正确姿势是：用有头浏览器**先加载 `https://www.sogou.com/` 主域**，再访问微信搜索页；随后用 `get_sogou_cookie.js` 取回 Cookie，把 Cookie 暂存为文件并经下游 `wechat-article-to-ima` 技能的 `check-deps.js --cookie-file` 做 **E3 三键预检（`SNUID/SUID/SUV`）**，预检通过（关键标识齐全）后再执行检索。
+   2. 用 chrome-devtools 驱动浏览器访问 `weixin.sogou.com` 搜索页。**处置次序（2026-11-16 修正，零人工优先）**：**首选零人工取凭据**——先访问 `https://www.sogou.com/` 主域种下会话标识、再访问微信搜索页，然后运行 `node scripts/get_sogou_cookie.js`（退出码 0 = `SNUID`/`SUID`/`SUV` 三键齐全；退出码 3 = 残缺，不可用于检索），把 Cookie 串以 `-c` 传入重试；**仅当浏览器中确实出现验证码页、需人工点选时**，才提示用户在浏览器窗口中**手动完成人机验证**（自动化无法过码且不合规）。⚠️ **拦截页形态澄清**：搜狗的真实验证码页是 `weixin.sogou.com/antispider/`，**不可直接导航**——不存在「打开某个搜索页 URL 就能过码」的路径（2026-11-16 实测：`https://weixin.sogou.com/weixin?type=2&query=<词>` 呈现的是**正常搜索结果页**，无任何验证码），故不得据「打开验证页」向用户下达过码指令。**关于「先访问 `weixin.sogou.com` 首页完成一次正常浏览再进搜索页」的补充修正（2026-11-13 实测）**：实测 `SUV`（关键 Cookie 之一，搜狗会话级访客标识）由搜狗主域 `www.sogou.com` 种下，**仅访问 `weixin.sogou.com` 首页并不足以保证 `SNUID/SUID/SUV` 三键齐全**（残缺 Cookie 检索仍会被反爬拦截）。正确姿势是：用有头浏览器**先加载 `https://www.sogou.com/` 主域**，再访问微信搜索页；随后用 `get_sogou_cookie.js` 取回 Cookie，把 Cookie 暂存为文件并经下游 `wechat-article-to-ima` 技能的 `check-deps.js --cookie-file` 做 **E3 三键预检（`SNUID/SUID/SUV`）**，预检通过（关键标识齐全）后再执行检索。
    3. 运行零依赖脚本提取 Cookie：执行 `node scripts/get_sogou_cookie.js`，其向标准输出打印 `SNUID=...; ...` 形式的字符串。退出码语义：0=成功且关键键（`SNUID`/`SUID`）齐全（向 stdout 输出 Cookie 串）；3=读取成功但 Cookie 残缺（标准错误给出告警与首页补救建议，stdout 不再输出 Cookie 串以免调用方误用）；2=未读取到 Cookie；1=读取失败。
 3. 执行检索（携带 Cookie）：运行 `node scripts/search_wechat.js "[关键词]" -n [数量] -c "[Cookie 字符串]"`；若用户要求时间窗或解析直链，追加 `-d [天数]` 或 `-r`。
 4. 处理返回：解析脚本输出的 JSON，提取文章标题、地址、概要、发布时间、来源公众号，以结构化列表呈现给用户。
@@ -47,7 +47,7 @@ metadata:
 若浏览器调试实例无法启动、CDP 不可达（可用 `SOGOU_CDP_PORT` 指定端口；未指定时脚本自动探测 9222~9240），或环境无 chrome-devtools，按以下顺序降级，并向用户说明当前所用路径：
 
 1. 直接免 Cookie 调用：`node scripts/search_wechat.js "[关键词]" -n [数量]`；仅在当前 IP 尚未被限流时可用，命中 antispider 会明确报错。
-2. 手动提供 Cookie：请用户在自有浏览器打开 `weixin.sogou.com`、通过人机验证后，从开发者工具复制 `SNUID` 等 Cookie 值，再以 `-c "[手动复制的 Cookie]"` 传入重试。
+2. 手动提供 Cookie：**先确认第 2 步的零人工路径确实不可用**（无 chrome-devtools / 浏览器拉不起来），再请用户在自有浏览器打开 `weixin.sogou.com`、通过人机验证后，从开发者工具复制 `SNUID` 等 Cookie 值（**须含 `SNUID`/`SUID`/`SUV` 三键**），以 `-c "[手动复制的 Cookie]"` 传入重试。
 3. 暂缓重试：IP 风控通常会随时间解除，可稍后重试。
 4. 更换网络出口 IP：解决 IP 维锁封（Cookie 方案无法覆盖）。
 
@@ -112,7 +112,7 @@ metadata:
 
 **执行结果：** 脚本向标准错误输出 `ANTI_SPIDER: 搜狗微信触发反爬验证码……` 并以退出码 1 结束。
 
-**处理：** 按回退方案提示用户：先用 chrome-devtools 过码取 Cookie 并以 `-c` 重试，或更换出口 IP；不静默返回空列表。
+**处理：** 按回退方案提示用户：**优先走「零人工取凭据」路径**（`get_sogou_cookie.js`，退出码 0 即三键齐全），或更换出口 IP；**不得**声称「打开验证页即可过码」（拦截页 `weixin.sogou.com/antispider/` 不可直接导航）；不静默返回空列表。
 
 ## 边界与限制
 
