@@ -71,7 +71,8 @@ if [ "$QUIET" -eq 0 ]; then
   echo "解析结果（供本任务复用，无需反复向用户索取）："
   echo "  用户名(GH_USER)      ：$GH_USER"
   echo "  远端仓库名(REPO_NAME) ：$REPO_NAME"
-  echo "  上游仓库(UPSTREAM)    ：${UPSTREAM_OWNER_REPO:-（无 upstream 远端）}"
+  echo "  远端模式              ：${UPSTREAM_OWNER_REPO:-自有仓库模式（单远端，仅 origin；跳过 origin↔upstream）}"
+  echo "  上游仓库(UPSTREAM)    ：${UPSTREAM_OWNER_REPO:-（无，自有仓库不需要）}"
 fi
 # 机器可解析输出（key=value），供脚本/后续步骤直接读取
 echo "GH_USER=$GH_USER"
