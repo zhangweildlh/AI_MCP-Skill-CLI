@@ -215,7 +215,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
 ## 可用操作清单（用户未指定具体任务时）
 当用户仅说"帮我搞下 GitHub"或未给出具体指令时，按以下编号列举你可执行的操作用于确认。第 1–9 项在本技能「核心工作流」中有完整步骤（并明确调用脚本）；第 10–12 项为 `gh` 单命令类操作，具体命令详见 references/gh-capability.md：
 1. 信息读取与搜索（仓库/代码/Issue/PR，gh 优先）——见工作流二
-2. 日常同步巡检（本地 ↔ 你的远端仓库(origin)、你的远端仓库(origin) ↔ 上游仓库(upstream)）——见工作流三
+2. 日常同步巡检（本地 ↔ 你的远端仓库(origin)；仅 fork 模式另含 你的远端仓库(origin) ↔ 上游仓库(upstream)）——见工作流三
 3. 标准代码修改（改/写代码或文件、提交(commit)、推送(push)、开 PR）——见工作流四
 4. 多工作树并行开发（独立工作树、--no-ff 普通合并、整段回滚）——见工作流五
 5. CI 失败排错（定位红 run、修复回推）——见工作流六
@@ -244,24 +244,28 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
 ### 工作流三：日常同步巡检
 （前提：阶段 0 已确认 `git` 与 `gh` 可用，且已完成路径核验。先 `cd` 到技能根目录。）
 
-**配置校验（进入下列步骤的前置门槛）**：`git remote -v` 须同时存在 origin + upstream；`git rev-parse --abbrev-ref main@{upstream}` 须为 origin/main。缺项 → 大白话报告缺失项并暂停，等用户确认后助手补齐（如 `git remote add upstream <url>`、`git branch --set-upstream-to=origin/main main`）。多 remote 场景（如同公司 GitLab 并存）可为额外远端起直观命名避免混淆；`origin` 只是习惯命名、非规定。
+**配置校验与远端模式自动判定（进入下列步骤的前置门槛）**：
+- `git remote -v` 必须存在 `origin`；`git rev-parse --abbrev-ref main@{upstream}` 须为 `origin/main`。缺项 → 大白话报告缺失项并暂停，等用户确认后助手补齐（如 `git branch --set-upstream-to=origin/main main`）。`origin` 只是习惯命名、非规定；多 remote 场景（如同公司 GitLab 并存）可为额外远端起直观命名避免混淆。
+- **自有仓库模式（单远端，无 `upstream` 远端）**：`git remote get-url upstream` 不存在即判定为本模式，只维护「本地 ↔ 你的远端仓库(origin)」——**仅执行第一步与第二步**，**跳过第三步与第四步**，**不输出「上游更新分析报告」**，**不询问、不提示补配 upstream、不执行任何 origin↔upstream 同步**。这是自有仓库的正常终态，不是配置缺失。
+- **fork 模式（存在 `upstream` 远端）**：执行完整第一至第四步并输出「上游更新分析报告」。
+- 模式判定结果随「操作对象」写入结构化报告；同一仓库每次巡检按 `git remote -v` 实时复判，不靠历史记忆推断。
 0. **第零步（批量总览，可选）**：想"一眼看全部 fork 状态"时，先运行
    `bash scripts/sop_status_all.sh`
    默认只扫描 `REPO_ROOT` 下所有 fork 并汇总每个仓库的落后/领先/未提交/未推送状态，**默认不 fetch（纯本地只读，不联网）**；`--fetch` 才真正联网拉取远端；`--confirm` 才在 fetch 后真正执行后续动作。该脚本同样遵循本技能 dry-run 优先、路径核验纪律——默认只打印将做什么，绝不直接改动任何仓库。看完总览再进入下列单仓四步做针对性同步。
 1. **第一步（只看清状态，绝不改动）**：运行
    `bash scripts/sop_sync_precheck.sh <仓库路径>`
-   该脚本只读输出：remote 列表、main 的上游跟踪关系、工作区是否干净、本地 main ↔ origin/main 的落后/领先计数、origin/main ↔ upstream/main 的 fork领先/上游领先计数。
+   该脚本只读输出：remote 列表、main 的上游跟踪关系、工作区是否干净、本地 main ↔ origin/main 的落后/领先计数；fork 模式另输出 origin/main ↔ upstream/main 的 fork领先/上游领先计数，自有仓库模式明确标示跳过。
 2. **第二步（本地 ↔ 你的远端仓库(origin) 同步）**：运行
    `bash scripts/sop_sync_pull_ff.sh <仓库路径>` —— 默认 dry-run，只打印将做什么；
    `bash scripts/sop_sync_pull_ff.sh <仓库路径> --confirm` —— 真正执行。
    脚本自动按策略处理：工作区脏 → 硬停止等你处理；仅落后 → 快进拉取(pull --ff-only)；仅领先 → 快进推送(push)；双向分叉 → 列出 A–E 选项并暂停，绝不自动 reset/merge/rebase。
-3. **第三步（你的远端仓库(origin) ↔ 上游仓库(upstream) 同步）**：运行
+3. **第三步（你的远端仓库(origin) ↔ 上游仓库(upstream) 同步；仅 fork 模式执行，自有仓库模式跳过）**：运行
    `bash scripts/sop_sync_upstream.sh <仓库路径>` —— dry-run；
    `bash scripts/sop_sync_upstream.sh <仓库路径> --confirm` —— 真正执行。
    脚本按决策树：M=0,K=0 已同步；M=0,K>0 合并上游并推 origin；M>0 查 PR 状态（有开放 PR 报"待审"继续、无 PR 报告"应向 upstream 开 PR"并暂停）；M>0,K>0 冲突则暂停列 A–D。
    **记录报告基准（关键）**：若第三步将实际合并 upstream（即 K>0 且你决定用 `--confirm` 执行），在运行 `--confirm` 之前，先执行 `git rev-parse HEAD` 记下"合并前本地 tip"（如 `TIP=$(git rev-parse HEAD)`）；该值用于第四步生成上游更新报告，严禁用合并后的 `HEAD` 作基准（否则差异为空）。
    **冲突处理**：凡双向分叉、工作区脏、feat 未提交、开 PR、同文件冲突，脚本会列出冲突文件/选项并暂停；你把内容用大白话转述给用户，等明确指令，绝不自动选。
-4. **第四步（生成上游更新分析报告）**：同步完成后，运行
+4. **第四步（生成上游更新分析报告；仅 fork 模式执行，自有仓库模式跳过）**：同步完成后，运行
    `bash scripts/sop_sync_report.sh <仓库路径> <合并前本地tip>` —— 以"合并前本地 tip"为基准，输出**结构化的上游更新分析报告**（新增功能 / 改进与优化 / Bug 修复 / 破坏性变更 / 其他 + 详细提交记录表）；不传 tip 时自动取 `upstream/main` 最近 20 条作参考。该报告只读、无需 `--confirm`，是本次同步交付给用户的核心产物，务必完整呈现。
 5. **特殊场景（低频，详见 references/fork-ci-pitfalls.md「特殊场景与易错坑」）**：
    - **本地仓库丢失 `.git`**（如同步工具误清，仅剩上游快照 + 本地独有文件）：`git init -b main` → 补配 origin/upstream 远端 → `git fetch upstream` → `git reset --mixed upstream/main`（保留工作树）→ 覆盖前备份本地当前版本 → 刷跟踪文件到上游基线；全程**禁用 `reset --hard` / `git clean`**（防误删 `.workbuddy` 项目记忆）；推送前先 `gh auth setup-git` 桥接凭证。
@@ -354,7 +358,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
 （统一覆盖开 PR、评审回应、合并、收尾等一切 PR 操作。前提：阶段 0 工具可用，完成路径核验（见顶级全局禁令第 1 条），严守硬禁令（只推 origin、禁强推/删 main）。先 `cd` 到技能根目录。）
 
 - **阶段 0 — 前置门禁**：路径核验（必须）；仓库三元组提取 `bash scripts/sop_resolve_repo.sh <仓库路径>`；严守顶级全局禁令（绝不强推/删 `origin/main`、只推 origin）。
-- **阶段 1 — 开新 PR 前的三核验**：① 路径核验通过；② 分支核验：`git rev-parse --abbrev-ref HEAD` 确为 `feat/<topic>`（非 main、非游离）、`git rev-parse HEAD` 须 born（否则 `git reset --mixed main` 修复）、分支已推 `origin/feat/<topic>`、工作区干净（`git status --porcelain` 为空）；③ 本地↔origin↔upstream 对齐：开 PR 前必须 `git fetch upstream && git rebase upstream/main feat/<topic>`（或 merge）保证基于最新 main。
+- **阶段 1 — 开新 PR 前的三核验**：① 路径核验通过；② 分支核验：`git rev-parse --abbrev-ref HEAD` 确为 `feat/<topic>`（非 main、非游离）、`git rev-parse HEAD` 须 born（否则 `git reset --mixed main` 修复）、分支已推 `origin/feat/<topic>`、工作区干净（`git status --porcelain` 为空）；③ 本地↔基准远端对齐：按「工作流三→配置校验与远端模式自动判定」的口径取基准远端 `BASE_REMOTE`（自有仓库模式=`origin`，fork 模式=`upstream`）；开 PR 前必须 `git fetch "$BASE_REMOTE" && git rebase "$BASE_REMOTE/main" feat/<topic>`（或 merge）保证基于最新 main，自有仓库模式不执行 `git fetch upstream`。
 - **阶段 2 — 重复 PR 检查**：`gh pr list --repo <upstream> --author <你> --state all`（**作者口径**，弃用 `--head` 窄口径，避免漏判 `feat/*` 分支的 PR）。已有 open PR 覆盖同一改动 → 不重复开，在那条上更新；已有 rejected → 按反馈改后开新 PR（暂停）；无 PR → 进入阶段 3/4。
 - **阶段 3 — 查询并遵循上游仓库对 PR 的要求与规范**：开 PR 前 `gh api repos/<UPSTREAM>/contents/CONTRIBUTING.md -q .content | base64 -d` 读贡献要求、`pull_request_template.md` 读正文结构、`.github/workflows` 读必过 CI job；逐项核对（基于最新 main、PR 聚焦、跑本地校验、附 user-facing 证据、不隐藏失败）。
 - **阶段 4 — 开新 PR 的规范操作**：
@@ -471,7 +475,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
    - **结果**：成功 / 失败 / 暂停；关键数据（领先 / 落后计数、PR 编号、CI 状态、新增提交数、产物路径等）。
    - **风险与异常**：冲突、双向分叉、脏工作区、门禁触发、需人工决策项。
    - **下一步建议**：用户接下来该做什么（如"解决冲突后告诉我继续""去上游看 PR 评审"）。
-   工作流三额外输出"上游更新分析报告"；其余工作流直接套用本骨架补齐对应字段即可。报告既是交付物，也是审计痕迹，务必完整。
+   工作流三在 fork 模式（存在 upstream 远端）下额外输出"上游更新分析报告"，自有仓库模式不输出；报告须写明远端模式（自有仓库模式 / fork 模式）与「操作对象」的实际本地/远端地址。其余工作流直接套用本骨架补齐对应字段即可。报告既是交付物，也是审计痕迹，务必完整。
 
 ## 评估测试（Evaluation Tests）
 本技能自带 `smoke/` 冒烟测试套件，覆盖全部 `sop_*.sh` 契约用例（含多工作树、同步、PR、CI、文档门禁、路径守卫、退出码边界）。这是本技能的质量门禁：修改本技能（脚本/文档/配置）或怀疑行为异常时，于技能根目录运行：
@@ -500,7 +504,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
 用户输入：「同步一下仓库」
 助手处理：
 1. 用户未指定仓库名 → 依仓库解析规则第 1 条，列出默认根目录下所有一级子目录（排除 `.mimocode`、`.workbuddy`）请用户明确选哪个，不猜测。
-2. 用户选 dynamic-mcp 后，`cd` 到技能根目录，按工作流三：先 `bash scripts/sop_sync_precheck.sh <路径>` 看状态，再按需跑 pull_ff / sync_upstream（加 `--confirm`）。
+2. 用户选 dynamic-mcp 后，`cd` 到技能根目录，按工作流三：先按「配置校验与远端模式自动判定」确认远端模式，再 `bash scripts/sop_sync_precheck.sh <路径>` 看状态，最后按需跑 `sop_sync_pull_ff.sh`（自有仓库模式仅此一项）；fork 模式才另跑 `sop_sync_upstream.sh`（均加 `--confirm`）。
 
 ### 示例三（工具缺失，阶段 0 暂停）
 用户输入：「帮我同步 dynamic-mcp」

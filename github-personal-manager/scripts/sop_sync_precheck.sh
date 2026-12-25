@@ -10,7 +10,7 @@
 #     3. 工作区             —— 是否干净；不干净则列出前 20 条改动
 #     4. 本地 main ↔ origin/main    —— 落后数与领先数
 #     5. origin/main ↔ upstream/main —— fork 领先数 M 与 upstream 领先数 K
-#        （无 upstream 远端时自动跳过该段并给出提示）
+#        （无 upstream 远端时判定为「自有仓库模式」，明确跳过该段且不提示补配）
 #
 # 【用途 / 使用场景】
 #   任何同步动作之前的「先看清状态」步骤，是日常同步巡检工作流的起点。
@@ -64,5 +64,5 @@ if "$GIT_BIN" remote get-url "$UPSTREAM_REMOTE" >/dev/null 2>&1; then
   read -r M K <<< "$(_sop_detect_origin_upstream)"
   echo "--- origin/main ↔ upstream/main: fork领先=M=$M upstream领先=K=$K ---"
 else
-  echo "--- 无 upstream 远程，跳过 origin↔upstream 探测 ---"
+  echo "--- 自有仓库模式（仅 origin，无 upstream 远端）：仅维护本地↔origin，已跳过 origin↔upstream 同步链路，无需补配 upstream ---"
 fi

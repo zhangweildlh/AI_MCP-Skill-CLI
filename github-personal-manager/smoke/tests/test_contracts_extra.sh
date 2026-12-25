@@ -95,8 +95,8 @@ test_contract_precheck_no_upstream() {
   local pair; pair="$(setup_origin_and_local)"
   local local="${pair#*|}"
   local out; out="$("$ROOT_DIR/scripts/sop_sync_precheck.sh" "$local" 2>&1)"
-  if assert_contains "无 upstream 远程" "$out"; then
-    pass "precheck: 无 upstream 远程时跳过 origin↔upstream 探测"; return 0
+  if assert_contains "自有仓库模式" "$out" && assert_contains "跳过 origin↔upstream" "$out" && assert_contains "无需补配 upstream" "$out"; then
+    pass "precheck: 自有仓库模式明确跳过 origin↔upstream 且不提示补配"; return 0
   fi
   fail "precheck 无upstream 分支异常: $out"; return 1
 }
