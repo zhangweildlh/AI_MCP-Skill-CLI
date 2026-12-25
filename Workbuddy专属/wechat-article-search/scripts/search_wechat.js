@@ -79,28 +79,39 @@ function extractBlocks(html, tag) {
   const openRe = new RegExp(`<${tag}\\b[^>]*>`, 'gi');
   const openTag = new RegExp(`<${tag}\\b[^>]*>`, 'i');
   const closeTag = new RegExp(`</${tag}>`, 'i');
+  // ⚠️ 2026-11-16 性能修复：原实现每轮迭代都 html.slice(idx) 复制整个剩余串 → O(n²) 且大量分配。
+  //   改为在原串上用「全局正则 + lastIndex 游标」做等价搜索（零拷贝），并加迭代守卫防理论死循环。
+  //   语义等价性：rest.search(re) ≡ 从 idx 起在 html 中查找 re 的首个匹配位置。
+  const openTagG = new RegExp(openTag.source, openTag.flags.indexOf('g') >= 0 ? openTag.flags : openTag.flags + 'g');
+  const closeTagG = new RegExp(closeTag.source, closeTag.flags.indexOf('g') >= 0 ? closeTag.flags : closeTag.flags + 'g');
   let m;
+  let guard = 0;
+  const maxIter = html.length + 64;
   while ((m = openRe.exec(html)) !== null) {
+    if (++guard > maxIter) { console.error('[解析] extractBlocks 迭代守卫触发，已中止（疑似异常 HTML）'); break; }
     let depth = 1;
     let idx = openRe.lastIndex;
     const start = idx;
     while (depth > 0 && idx < html.length) {
-      const rest = html.slice(idx);
-      const nextOpen = rest.search(openTag);
-      const nextClose = rest.search(closeTag);
+      openTagG.lastIndex = idx;
+      const mo = openTagG.exec(html);
+      const nextOpen = mo ? mo.index - idx : -1;
+      closeTagG.lastIndex = idx;
+      const mc = closeTagG.exec(html);
+      const nextClose = mc ? mc.index - idx : -1;
       if (nextClose === -1) break;
       if (nextOpen !== -1 && nextOpen < nextClose) {
         depth++;
-        idx += nextOpen + rest.match(openTag)[0].length;
+        idx += nextOpen + (mo ? mo[0].length : 0);
       } else {
         depth--;
         if (depth === 0) {
           blocks.push(html.slice(start, idx + nextClose));
-          idx += nextClose + rest.match(closeTag)[0].length;
+          idx += nextClose + (mc ? mc[0].length : 0);
           openRe.lastIndex = idx;
           break;
         }
-        idx += nextClose + rest.match(closeTag)[0].length;
+        idx += nextClose + (mc ? mc[0].length : 0);
       }
     }
   }
@@ -185,8 +196,11 @@ function decompressBody(buffer, contentEncoding) {
     if (encoding.includes('gzip')) return zlib.gunzipSync(buffer);
     if (encoding.includes('deflate')) return zlib.inflateSync(buffer);
     if (encoding.includes('br')) return zlib.brotliDecompressSync(buffer);
-  } catch {
-    // 解压失败时直接返回原始数据，避免影响主流程
+  } catch (e) {
+    // ⚠️ 2026-11-16 修复：原实现静默吞错 → 返回**未解压**的原始字节 → 下游 HTML 解析在乱码上跑
+    //   → 产出空结果 → 空结果又会被 isAntiSpider 的兜底判据误报成「反爬拦截」
+    //   （把「解压失败」伪装成「被限流」，排查方向被带偏）。现显式告警，暴露真实故障点。
+    console.error(`[解压] ${encoding} 解压失败（${e && e.message ? e.message : e}）：已返回原始字节，下游解析结果不可信`);
   }
   return buffer;
 }
@@ -315,6 +329,11 @@ function isAntiSpider(html) {
   if (html.includes('antispider')) return true;
   if (html.includes('news-list')) return false;
   if (LEGIT_EMPTY_MARKERS.some((m) => html.includes(m))) return false;
+  // ⚠️ 2026-11-16 修复：原兜底「长度<1000 即判反爬」会把**合法但稀疏**的结果页误判为拦截页
+  //   （实测搜狗合法空结果页仅 620 字符；结果极少的关键词其页面同样可能不足 1000 字符）。
+  //   现补「结构特征」判据：命中搜狗结果页/分页等稳定标记时判为正常页，仅在无任何特征时才走长度兜底。
+  const SOFT_PAGE_MARKERS = ['news-box', 'news-list2', 'p-fy', 'mun', '下一页', '尾页', '搜狗微信', 'weixin.sogou.com'];
+  if (SOFT_PAGE_MARKERS.some((m) => html.includes(m))) return false;
   return html.length < 1000;
 }
 
@@ -739,7 +758,11 @@ function parseArticle(liHtml) {
         const timestamp = parseInt(timestampMatch[1]) * 1000;
         const date = new Date(timestamp);
         datetime = formatChinaDateTime(date);
-        dateText = `${date.getFullYear()}年${String(date.getMonth() + 1).padStart(2, '0')}月${String(date.getDate()).padStart(2, '0')}日`;
+        // ⚠️ 2026-11-16 修复：原用 date.getFullYear()/getMonth()/getDate()（**本地时区** getter），
+        //   而 datetime 用 formatChinaDateTime（UTC+8 墙钟）→ 非 UTC+8 机器上二者日期可能相差一天。
+        //   统一改为 UTC+8 口径（与 datetime 严格对齐）。
+        const cn8 = new Date(timestamp + 8 * 60 * 60 * 1000);
+        dateText = `${cn8.getUTCFullYear()}年${String(cn8.getUTCMonth() + 1).padStart(2, '0')}月${String(cn8.getUTCDate()).padStart(2, '0')}日`;
 
         // 计算相对时间描述
         const now = new Date();
@@ -822,13 +845,28 @@ async function searchWechatArticles(query, maxResults = 10, resolveRealUrl = fal
       // 反爬护栏：命中 antispider 拦截页时明确抛出，避免静默返回 total=0 误导用户
       if (isAntiSpider(html)) {
         if (!cookieStr) {
-          throw new Error('ANTI_SPIDER: 搜狗微信触发反爬验证码（antispider），本次请求被拦截，无法获取文章列表。' +
-            '建议：1) 稍后重试（IP 风控通常会随时间解除）；2) 用 chrome-devtools 打开验证页过码后提取 cookie，' +
-            `再以 --cookie 传入重试（验证页：https://weixin.sogou.com/weixin?type=2&query=${encodedQuery}）；3) 更换网络出口 IP。`);
+          // ⚠️ 2026-11-16 修复（建议 1 · 文案事实错误 + 事实核验）：
+          //   原文案硬编码了「验证页：https://weixin.sogou.com/weixin?type=2&query=<词>」并要求
+          //   「打开验证页过码」。但该 URL **就是搜索结果页本身**，搜狗的真实验证码页是
+          //   weixin.sogou.com/antispider/（不可直接导航）。实测打开该 URL 得到
+          //   hasAntispider=false / hasNewsList=true / liCount=10 的**正常搜索结果页**，
+          //   物理上不存在验证码 —— 按旧文案行事会向用户下达一个前提为假的指令。
+          //   现改为：① 明确拦截页的真实形态；② 把「零人工取凭据」列为首选；
+          //   ③ 人工过码降级为「确系验证码页出现时」的兜底分支。
+          throw new Error('ANTI_SPIDER: 搜狗微信触发反爬拦截（antispider），本次请求被拦截，无法获取文章列表。\n' +
+            '⚠️ 拦截页是 weixin.sogou.com/antispider/（**不可直接导航**，无法靠「打开某个页面过码」解决）。\n' +
+            '处置顺序（由轻到重，先走零人工路径）：\n' +
+            '  1) 稍后重试（会话维风控通常随时间解除；IP 维锁封不会）；\n' +
+            '  2) 零人工取凭据：经 chrome-devtools 的 localization/start.cjs 拉起真实调试浏览器（可见窗口、带调试端口），\n' +
+            '     先访问 https://www.sogou.com/ 主域种下会话标识，再访问 https://weixin.sogou.com/ 搜索页，\n' +
+            '     然后运行 node "<wechat-article-search 技能目录>/scripts/get_sogou_cookie.js" 取回 Cookie\n' +
+            '     （须 SNUID / SUID / SUV 三键齐全，退出码 0 才可用），以 -c "<cookie>" 重试；\n' +
+            '  3) 仅当上述仍失败、且浏览器中**确实出现**验证码页需要人工点选时，才请用户手动完成人机验证后重取 Cookie；\n' +
+            '  4) 更换网络出口 IP（IP 维锁封的唯一解法，Cookie 方案无法覆盖）。');
         }
-        // 已携带浏览器 cookie 仍被拦截：cookie 可能失效或不完整，要求重新过码
-        throw new Error('ANTI_SPIDER: 即便携带浏览器 cookie 仍被拦截，验证码可能已失效或 cookie 不完整，' +
-          '请重新在浏览器中通过人机验证并提取最新 cookie 后重试。');
+        throw new Error('ANTI_SPIDER: 即便携带浏览器 cookie 仍被拦截 —— cookie 可能已失效或不完整（缺 SNUID/SUID/SUV 任一即视为残缺）。\n' +
+          '请按零人工路径重新取完整三键 Cookie：先访问 https://www.sogou.com/ 主域，再访问微信搜索页，\n' +
+          '然后运行 node scripts/get_sogou_cookie.js（退出码 0 = 三键齐全，退出码 3 = 残缺）。若确系 IP 维锁封，只能更换网络出口 IP。');
       }
 
       const remaining = targetRaw - articles.length;
@@ -901,9 +939,23 @@ async function main() {
   }
   const { query, num, output, resolveRealUrl, days, cookieStr, fromHtml } = cli;
 
-  // Cookie 关键键齐全性告警（不阻断，保持向后兼容；残缺 Cookie 大概率仍触发反爬，提示调用方补救后重提）
-  if (cookieStr && (!/SNUID=/i.test(cookieStr) || !/SUID=/i.test(cookieStr))) {
-    console.error('[告警] 传入的 Cookie 缺少关键键（SNUID/SUID），大概率仍触发搜狗反爬；建议先在浏览器访问 weixin.sogou.com 首页完成一次正常浏览后重新提取。');
+  // ⚠️ 2026-11-16 修复（建议 2）：原实现只查 SNUID/SUID，**遗漏 SUV** —— 与
+  //   get_sogou_cookie.js 的 KEY_COOKIE_NAMES=['SNUID','SUID','SUV'] 构成跨文件契约不一致：
+  //   残缺 Cookie（缺 SUV）能绕过本告警直接进入检索，从而稳定触发搜狗反爬
+  //   （实测确认 SUV 为搜狗反爬熔断的关键会话级访客标识）。
+  // ⚠️ 2026-11-16 修复（SUID 别名兼容）：实测搜狗 Cookie 中 SUID 常以 `cuid` 形式出现（.sogou.com 域），
+  //   需兼容该别名，与 get_sogou_cookie.js 的 SUID_ALIASES=['SUID','cuid'] 保持一致。
+  if (cookieStr) {
+    const missing = [];
+    if (!/SNUID=/i.test(cookieStr)) missing.push('SNUID');
+    // SUID 可由 SUID 或 cuid 任一满足（与 get_sogou_cookie.js 的 SUID_ALIASES 一致）
+    if (!/SUID=/i.test(cookieStr) && !/cuid=/i.test(cookieStr)) missing.push('SUID');
+    if (!/SUV=/i.test(cookieStr)) missing.push('SUV');
+    if (missing.length) {
+      console.error(`[告警] 传入的 Cookie 缺少关键键（${missing.join('/')}），大概率仍触发搜狗反爬；`);
+      console.error('       正确姿势：先在浏览器访问 https://www.sogou.com/ 主域，再访问微信搜索页，然后运行');
+      console.error('       node scripts/get_sogou_cookie.js（退出码 0 = SNUID/SUID/SUV 三键齐全）后重取。');
+    }
   }
 
   // --from-html 允许不带关键词（结果 query 回退为 '<from-html>'）；仅当既无关键词、也无离线文件时才打印用法。
