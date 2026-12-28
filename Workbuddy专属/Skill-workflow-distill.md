@@ -175,11 +175,11 @@ compatibility: 需具备 conversation_search（跨历史语义检索）、Glob�
 
 ## 9. Porting Notes（可移植到其他 Agent）
 
-| 概念 | WorkBuddy | Claude Code | OpenCode(MiMo) | OpenClaw |
-|---|---|---|---|---|
-| 现有 skill 盘点 | Glob `~/.workbuddy/skills/**` | 读 `~/.claude/skills/**` | `.mimocode/skills/**` | `~/.openclaw/skills/**` |
-| 历史检索 | `conversation_search` | 读 `projects/*/memory` + 会话 | SQLite `mimocode.db` | `sessions_*` |
-| 写 skill | `SkillManage` / 写文件 | 手写 `SKILL.md` | `.mimocode/skills/<name>/` | 写文件 |
-| 用户级存储 | `~/.workbuddy/skills/` | `~/.claude/skills/` | 全局 skills 目录 | `~/.openclaw/skills/` |
+| 概念 | WorkBuddy | Claude Code | OpenClaw |
+|---|---|---|---|
+| 现有 skill 盘点 | Glob `~/.workbuddy/skills/**` | 读 `~/.claude/skills/**` | `~/.openclaw/skills/**` |
+| 历史检索 | `conversation_search` | 读 `projects/*/memory` + 会话 | `sessions_*` |
+| 写 skill | `SkillManage` / 写文件 | 手写 `SKILL.md` | 写文件 |
+| 用户级存储 | `~/.workbuddy/skills/` | `~/.claude/skills/` | `~/.openclaw/skills/` |
 
 > 移植要点：**只搬本文件的"方法论"（蒸馏阶段、Pattern-Key 去重、成熟度门禁、回放门禁、Never 清单、12 条强制要求），换数据源 / 写出适配器**；保持"零硬编码 + 不串味"不变，即可在他 Agent 复现且可复用。
