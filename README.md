@@ -19,24 +19,22 @@
 | 3 | `tender-review-kit` | — | 招标文件审标，产出投标核对清单（废标项/评分项/▲参数/时间节点） |
 | 4 | `web-search` | 1.0.0 | 深度联网搜索与下载，多来源印证，落盘素材文件 |
 | 5 | `code-review-combo` | 1.2.0 | 三路交叉验证 + 本地质量镜家族，产出唯一合并审计报告（代码 / Skill 结构 / 文本规则审计） |
-| 6 | `mimo-code-collab` | 6 | 与小米 MiMo 代码智能体(mimo.code)协同开展工程任务 |
-| 7 | `playwright-360chrome` | 2.0.0 | Playwright + 360Chromex 内核的浏览器自动化（导航/截图/抓取） |
-| 8 | `workbuddy-workspace-migration` | — | 工作区迁移/恢复丢失的 WorkBuddy 会话（位于 `Workbuddy专属/`） |
-| 9 | `chrome-devtools` | — | 通过 Chrome DevTools MCP 服务器驱动本地浏览器（Chrome / 360Chromex）调试、自动化、性能分析与网络检查（全局安装 `chrome-devtools-mcp`） |
-| 10 | `skill-forge` | 3.0.0 | 元技能双模：创建新 Skill + 校验既有 Skill 定义（合并原 skill-creator 与 skill-checker） |
-| 11 | `multi-file-analysis` | — | 多文件解析、实体关系抽取、冲突/缺失识别，构建知识图谱 JSON |
-| 12 | `find-skill-to-xml` | 1.1.0 | 扫描目录发现 Skill 文件，生成标准 XML 技能标签清单 |
-| 13 | `promotion-writer` | — | 面向微信公众号/小红书的中文推广文案撰写 |
-| 14 | `ticktick` | — | 解析自然语言指令，批量创建/管理滴答清单(TickTick)任务 |
-| 15 | `code-audit-consolidation` | 1.0.0 | 整合多视角审计报告，去重归因、交叉分析、根因分析，产出唯一根治报告（由 `Skill-多代码审计报告归一收敛.md` 重命名而来） |
-| 16 | `external-tool-onboarding` | — | 外部工具与外部资产的引入评估与接入落地通用工作流 |
-| 17 | `task-methodology-consolidation` | 3.4.0 | 对当前对话会话做经验沉淀和方法论固化（踩坑/避坑/成败经验 → 开箱即用方法论） |
-| 18 | `wechat-article-to-ima` | 1.4.0 | 按关键词检索微信公众号文章、抓取正文、批量入库腾讯 ima 知识库指定子目录并复验完整性（含限流退避/断点续跑/任务卡轮转） |
+| 6 | `playwright-360chrome` | 2.0.0 | Playwright + 360Chromex 内核的浏览器自动化（导航/截图/抓取） |
+| 7 | `workbuddy-workspace-migration` | — | 工作区迁移/恢复丢失的 WorkBuddy 会话（位于 `Workbuddy专属/`） |
+| 8 | `chrome-devtools` | — | 通过 Chrome DevTools MCP 服务器驱动本地浏览器（Chrome / 360Chromex）调试、自动化、性能分析与网络检查（全局安装 `chrome-devtools-mcp`） |
+| 9 | `skill-forge` | 3.0.0 | 元技能双模：创建新 Skill + 校验既有 Skill 定义（合并原 skill-creator 与 skill-checker） |
+| 10 | `multi-file-analysis` | — | 多文件解析、实体关系抽取、冲突/缺失识别，构建知识图谱 JSON |
+| 11 | `find-skill-to-xml` | 1.1.0 | 扫描目录发现 Skill 文件，生成标准 XML 技能标签清单 |
+| 12 | `promotion-writer` | — | 面向微信公众号/小红书的中文推广文案撰写 |
+| 13 | `ticktick` | — | 解析自然语言指令，批量创建/管理滴答清单(TickTick)任务 |
+| 14 | `code-audit-consolidation` | 1.0.0 | 整合多视角审计报告，去重归因、交叉分析、根因分析，产出唯一根治报告（由 `Skill-多代码审计报告归一收敛.md` 重命名而来） |
+| 15 | `external-tool-onboarding` | — | 外部工具与外部资产的引入评估与接入落地通用工作流 |
+| 16 | `task-methodology-consolidation` | 3.4.0 | 对当前对话会话做经验沉淀和方法论固化（踩坑/避坑/成败经验 → 开箱即用方法论） |
+| 17 | `wechat-article-to-ima` | 1.4.0 | 按关键词检索微信公众号文章、抓取正文、批量入库腾讯 ima 知识库指定子目录并复验完整性（含限流退避/断点续跑/任务卡轮转） |
 
 > 注：
 > - 已退役/移除，不再纳入说明：`anysearch-skill`（2026-07-23 清理其独立目录，CLI 现位于 `web-search/anysearch-skill/scripts/anysearch_cli.py`）、`github-repo-sync`（2026-07-24 退役，能力并入 `github-personal-manager`）。
 > - 根目录原有 3 个单文件技能：`Skill-memory-consolidate.md`、`Skill-workflow-distill.md` 已移入 `Workbuddy专属/`；`Skill-代码审查.md` 已删除，能力并入 `code-review-combo`。
-> - 根目录另有 `在Deepseek和WorkBuddy等AI中安装小米智能体-2026-07-07.7z` 压缩包（属历史存档，**不入库、不纳入活跃技能说明**）。
 
 ---
 
@@ -106,17 +104,7 @@
   - **审查与执行严格分离**：审查阶段显式 `do-not-modify`；矛盾时输出单一权威报告，不并列多版。
 - **备注**：本技能承接原根级单文件技能 `Skill-代码审查.md` 的能力（该文件已于 2026-08-03 删除）。当前内部版本 **1.2.0**；JSON 字段 `verified_by` 取四值 `ocr-only` / `delegate-only` / `review-spd-only` / `both`；`summary.severity_dist` 为严重度分布唯一权威字段，无顶层扁平 severity 别名。
 
-### 6. mimo-code-collab（小米 MiMo 代码协同）
-
-- **用途**：当需要与 mimo.code（小米 MiMo 代码智能体）协同开展任何工程任务时加载本技能——代码编写、修改、BUG 修复、代码审核、项目分析与重构、技术方案/架构讨论与文档编写、非代码文件（配置/文档/规格）讨论与编写、GitHub 变更的内容生成与审阅。
-- **外部依赖 / 外部工具 / 外部需求**：
-  - **mimo.code（小米 MiMo 代码智能体）**：经 `Dynamic-mcp` 工具中转连接 或 MCP 服务方式直接连接（两种接入形态通用）。
-  - **Dynamic-mcp MCP / mcp-bridge**：提供 `mimo.chat` / `mimo.code` / `mimo.health` / `mimo.metrics` 工具门面。
-  - **强制连接韧性约束（★ 最高优先级）**：连接超时/失联须原样重试 2 次；连续 3 次失败才允许主 Agent 单独工作（降级而非甩锅）。
-  - **无 shell 依赖**；能力边界明确"mimo 可在 `working_dir` 内生成/修改文件"。
-- **备注**：配套 `mimo_mcp.py` 提供双形态（dmcp.exe 中继 / 宿主直连）实现、`mimo.metrics` 可观测性、默认超时 900s；新增多 Key 轮询与鉴权/限流/超时错误分类，强化连接韧性。
-
-### 7. playwright-360chrome（浏览器自动化 · 本地自建）
+### 6. playwright-360chrome（浏览器自动化 · 本地自建）
 
 - **用途**：通过 Playwright（含 MCP 浏览器工具）实现浏览器自动化——导航网页、点击元素、填写表单、截图、提取数据、调试真实浏览器工作流。适用于需要真实浏览器而非静态抓取、涉及 Playwright MCP/浏览器工具/JS 渲染页面的场景。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -126,7 +114,7 @@
   - **参考文档**：`scraping.md` / `selectors.md` / `testing.md` / `debugging.md` / `ci-cd.md`。
 - **备注**：2026-08-03 新增技能（v2.0.0）；与环境硬约束一致——本机无 Docker，浏览器自动化走本地已装内核。
 
-### 8. workbuddy-workspace-migration（工作区迁移 · 位于 `Workbuddy专属/`）
+### 7. workbuddy-workspace-migration（工作区迁移 · 位于 `Workbuddy专属/`）
 
 - **用途**：WorkBuddy 的本地数据存储架构与工作区迁移工作流。当重命名/移动工作区目录后会话消失、需要恢复丢失的对话，或诊断某些会话为何不可见时使用。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -135,7 +123,7 @@
   - **`_user_meta.json`**：用户/工作区元数据。
 - **备注**：本技能原位于仓库根 `workbuddy-workspace-migration/`，2026-08-03 整体迁入 `Workbuddy专属/` 子目录（与 `Skill-memory-consolidate.md`、`Skill-workflow-distill.md` 一并归置）。
 
-### 9. chrome-devtools（Chrome DevTools 浏览器调试 · 目录型）
+### 8. chrome-devtools（Chrome DevTools 浏览器调试 · 目录型）
 
 - **用途**：通过 Chrome DevTools MCP 服务器驱动本地浏览器（Chrome / 360Chromex 等）进行网页调试、浏览器自动化、性能分析（Lighthouse / Performance Insight）与网络检查的中文本地化技能；可任选 MCP 服务模式或 CLI 模式使用。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -144,7 +132,7 @@
   - **无 Python / 无额外 shell 依赖**；CLI 模式与 MCP 服务模式功能等价。
 - **备注**：承接浏览器调试/自动化场景，与 `playwright-360chrome`（Playwright 路线）互为补充；激活关键词含 Chrome DevTools、页面快照、元素交互、LCP/内存/可访问性分析、网络请求检查、控制台日志、网页截图。开发态 → 部署态副本同步统一走仓库级唯一入口 `scripts/deploy-skill.cjs`（`AGENTS.md` §7.7）；`localization/install.cjs`（原 `deploy.cjs`）是**部署态内部的全局安装 / 构建 / MCP 配置编排器**，不承担副本同步。早期布局的 `sync_and_deploy.cjs` / `mirror_to_target.cjs` 已在方案 A 下移除，本处旧引用一并更正（详见技能内 README 第 78 行）。
 
-### 10. skill-forge（Skill 创建校验器 · 元技能双模）
+### 9. skill-forge（Skill 创建校验器 · 元技能双模）
 
 - **用途**：单文件元技能，兼具「创建新 Skill」与「校验既有 Skill 定义」双模能力——将模糊业务需求经"需求访谈 → 需求解析 → Skill 编写 → 自动校验"转化为合规 Skill 定义（Markdown），或对既有 Skill 做 11 维度全量合规校验并输出修正版。由原 `skill-creator` 与 `skill-checker` 合并而来（v3.0.0）。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -152,7 +140,7 @@
   - 内置完整《Skill 定义标准规范》（frontmatter、11 维度校验、Markdown 语法强制规范、触发词五要素等）。
 - **备注**：交付物为符合标准的完整 Skill 定义；`max_content_length` 默认 15000 字符（可配 1000–50000），`strict_mode` 可选。
 
-### 11. multi-file-analysis（多文件分析 + 知识图谱构建）
+### 10. multi-file-analysis（多文件分析 + 知识图谱构建）
 
 - **用途**：处理上传的多文件（PDF/DOCX/MD/TXT），做内容解析清洗、实体关系抽取、缺失与冲突识别（逻辑矛盾优先），构建标准化 JSON 知识图谱（节点-边列表），专为网页版 AI 对话分析设计。支持五类文档：市场分析/公文/商业合作/技术方案/融资方案，置信度按文档类型分别采用五套公式。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -161,7 +149,7 @@
   - 输出为标准化 JSON（UTF-8、2 空格缩进），可直接导入知识图谱工具或网页 AI。
 - **备注**：合规提示——该技能 frontmatter 使用 `description: >` 多行写法且以 `instructions:` 承载指令（非标准 `---` 围栏 + 正文结构），在仓库的 Tier1 结构校验中会被标记 WARN，建议后续补标准 `---` 围栏。
 
-### 12. find-skill-to-xml（扫描 Skill 生成 XML 标签）
+### 11. find-skill-to-xml（扫描 Skill 生成 XML 标签）
 
 - **用途**：扫描指定工作目录及其一级子目录，发现所有合规 Skill 定义文件（`SKILL.md` 或以 `Skill-` 开头的 `.md`），校验其 YAML 前置元数据完整性，提取 `name`/`description`，生成标准 XML 技能片段（`<available_skills>`）展示在对话中，用于 Skill 目录索引、批量发现、向外部系统提供清单。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -170,7 +158,7 @@
   - 可选：当文件较多时，提示用 `uv run python script.py` 批量处理。
 - **备注**：仅扫描一级子目录、不递归；不读取/修改/删除任何文件；不校验字段值合法性（仅查 name/description 非空）；重复 name 按修改时间保留最新。
 
-### 13. promotion-writer（推广文章撰写）
+### 12. promotion-writer（推广文章撰写）
 
 - **用途**：面向微信公众号、小红书等中文社交平台的推广文案创作。要求高亲和力、强共鸣，轻快有节奏的行文 + 适量 emoji + 合理留白，多角度拆解产品亮点、锚定用户痛点、层层递进实现情感共情，最终以 Markdown 输出。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -178,7 +166,7 @@
   - 不适用公文、学术报告、创意小说等严肃/虚构写作。
 - **备注**：输出强调"有观点有结论 + 证据锚点 + 多维拆解 + 场景呼应痛点"。
 
-### 14. ticktick（滴答清单智能任务解析创建器）
+### 13. ticktick（滴答清单智能任务解析创建器）
 
 - **用途**：基于滴答清单 MCP 工具，将用户自然语言指令（单条/多条复合）智能解析、拆分、归类、设时间/优先级/标签，并**直接调用 MCP 工具真实创建/查询/修改任务**。含多任务拆分规则、开始时间推算、项目分配、标签分配、四象限优先级计算等完整推理链。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -187,28 +175,28 @@
   - **无 shell 依赖**。
 - **备注（隐私）**：该技能含硬编码家庭成员真实姓名与项目名（何晓勤/唐淼/小芝麻/张梵净、成都北站总包项目、中铁九天总包项目等），属用户明示保留的隐私内容；如对外分享仓库需注意。
 
-### 15. code-audit-consolidation（多源代码审查整合收敛）
+### 14. code-audit-consolidation（多源代码审查整合收敛）
 
 - **用途**：整合多视角、多切片的审计报告/代码分析报告/BUG 分析报告，通过提取、归一、去重、交叉分析、关联分析、冲突核查裁决（基于实际代码复查）、根因分析，产出唯一事源、直指底层根因、可落地执行的根治报告。
 - **外部依赖 / 外部工具 / 外部需求**：
   - **无外部工具 / 无外部依赖**：纯提示词技能。
 - **备注**：由 `Skill-多代码审计报告归一收敛.md` 重命名为 `Skill-多源代码审查整合收敛.md`（能力不变）；关键词：多源审查整合、缺陷去重归因、代码审计收敛、根因分析、BUG 根治。
 
-### 16. external-tool-onboarding（外部工具引入评估与落地）
+### 15. external-tool-onboarding（外部工具引入评估与落地）
 
 - **用途**：外部工具与外部资产的引入评估与接入落地通用工作流——当需要把一个第三方开源项目、命令行工具(CLI)、模型上下文协议服务器(MCP)或外部资产接入工作流时使用，覆盖评估、落地、验证闭环。
 - **外部依赖 / 外部工具 / 外部需求**：
   - **无外部工具 / 无外部依赖**：纯提示词技能（评估对象为外部工具，本身不调用 shell/MCP）。
 - **备注**：与 `github-personal-manager` 的「外部工具引入」环节衔接。
 
-### 17. task-methodology-consolidation（任务方法论沉淀）
+### 16. task-methodology-consolidation（任务方法论沉淀）
 
 - **用途**：对当前对话会话做经验沉淀和方法论固化——将踩坑/避坑/失败/成功经验沉淀为开箱即用的结构化方法论文档，供后续任务复用。
 - **外部依赖 / 外部工具 / 外部需求**：
   - **无外部工具 / 无外部依赖**：纯提示词技能。
 - **备注**：典型触发词"方法论沉淀""任务复盘""经验总结"。
 
-### 18. wechat-article-to-ima（微信公众号文章抓取入 ima 库）
+### 17. wechat-article-to-ima（微信公众号文章抓取入 ima 库）
 
 - **用途**：按关键词检索微信公众号文章 → 抓取正文（一文章一 Markdown 文件）→ 批量存入腾讯 ima 知识库指定子目录 → 入库后复验内容完整性。含参数配置区（全部带默认值、零输入可执行）、任务卡 A/B/C 轮转（主词簇/变体词簇跨轮覆盖）、前置依赖检查（wechat-article-search / ima-skills / chrome-devtools）、完整性闸门（≥800 字且 ≥5 句号）、判重（带 `.md` 后缀）、四类过滤词族（中标/开工/招商/广告）、统一第 3 级有头采集（0 级仅解析中转直链，正文一律经有头 360Chromex CDP 取回）、限流退避与断点续跑。本技能只执行、不负责调度。
 - **外部依赖 / 外部工具 / 外部需求**：
@@ -230,7 +218,7 @@
 | **联网搜索/抓取服务** | ref-material-writing、web-search（父 Skill + anysearch-skill 子目录 + Firecrawl CLI 双轨）、wechat-article-to-ima（检索依赖 wechat-article-search + 入库依赖 ima-skills + 正文采集依赖 chrome-devtools 有头实例） |
 | **Firecrawl MCP** | ref-material-writing |
 | **Firecrawl CLI（全局）** | web-search（轨道2 适配层，无需 MCP/Dynamic-mcp） |
-| **Dynamic-mcp MCP** | ref-material-writing、web-search、mimo-code-collab（mimo.code 中转） |
+| **Dynamic-mcp MCP** | ref-material-writing、web-search |
 | **OfficeCLI（officecli）** | ref-material-writing |
 | **滴答清单(TickTick) MCP** | ticktick |
 | **git + gh CLI** | github-personal-manager、（tender-review-kit 可选用于贡献） |
@@ -245,7 +233,7 @@
 ## 四、版本与发布说明
 
 - 本仓库统一以 **git 标签 `v1.0.0`** 标记首个发布快照（作用于整个仓库，包含所有技能 Definition 与脚本）。
-- 各技能自身的演进版本记录在其 frontmatter 的 `version` 字段（如 `ref-material-writing` 5.0.0、`web-search` 1.0.0、`code-review-combo` 1.2.0、`playwright-360chrome` 2.0.0、`mimo-code-collab` 6、`find-skill-to-xml` 1.1.0 等），与仓库 git 标签相互独立。
+- 各技能自身的演进版本记录在其 frontmatter 的 `version` 字段（如 `ref-material-writing` 5.0.0、`web-search` 1.0.0、`code-review-combo` 1.2.0、`playwright-360chrome` 2.0.0、`find-skill-to-xml` 1.1.0 等），与仓库 git 标签相互独立。
 - 当前仓库最新标签为 **`v2.2.1`**（2026-08-02 发版）；`github-personal-manager` 随仓库版本演进，无独立 frontmatter 版本号。
 - 日常修改遵循仓库节奏：编辑技能 → 建 `feat/xxx` 分支 → 提交（自动跑 Tier0+1 门禁）→ 推送 → 开 PR → 合并 main；推送/PR 由云端 CI（Tier5）兜底。
 
@@ -262,7 +250,7 @@
 - `codebase-memory/`：codebase-memory-mcp 运行时工具的目录骨架、文档与脚本（已被仓库跟踪）；真实的 `codebase-memory-mcp.exe`（约 282MB，超 GitHub 单文件 100MB 上限）不入库，以占位文件 + 下载说明提示自行获取；该目录被 .gitignore 部分忽略（仅 exe 与含密钥的 provider 配置不入库）——注意它不属于「活跃技能」，是工具运行时资源。
 - `scripts/deploy-skill.cjs`：**仓库级唯一「开发态 → 部署态」同步器**（零第三方依赖）；运行时解析 `AGENTS.md` §7.2 全量注册表取映射，支持 `sync` / `verify` / `--dry-run` / `expand` / `prune` 能力组合、`--json` 输出与跨平台路径探查。`scripts/deploy-manifest.json` 只存部署形态差异（不含映射），`scripts/smoke/test_deploy_skill.py` 为其离线回归（含注入缺陷反向测试），登记于 `scripts/smoke/test_manifest.py`。
 
-### 19. policy-audit（投保人视角保险合同审计 · 目录型）
+### 18. policy-audit（投保人视角保险合同审计 · 目录型）
 
 - **用途**：以投保人 / 被保险人 / 受益人立场审计用户上传的任一商业保险合同（养老 / 年金 / 分红 / 重疾 / 医疗 / 保障 / 寿险 / 万能型），产出大白话、结构化、结论先行的 HTML 报告并可转 PDF。全矩阵审计（A—J 十组 + K 组专项速查 + L 组销售承诺比对）、文件绝对路径核验与全量阅读、初析后交互补问与裁决、所有数字脚本重算、原文引用定位、必述风险清单；面向不具保险 / 法律 / 金融专业知识的投保人。
 - **外部依赖 / 外部工具 / 外部需求**：Python 环境（PyMuPDF 用于 PDF 提取与验证，经 uv 调用）；360Chromex（可选，仅转 PDF 时，headless 隔离 profile）；联网核实利率 / CPI / 医院等级 / 法规（标注来源与日期）。无密钥、无外部 API 依赖。

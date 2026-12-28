@@ -7,18 +7,17 @@
 
 ## 1 仓库结构总览
 - 1.1 单 git 仓库、多独立 Skill：本仓库是一个 git 仓库，每个一级子目录是一个独立 Skill 包（或共享基础设施），根级 Skill-*.md 为单文件 Skill；业务上相互独立，但基础设施（scripts/ 统一调度、github-personal-manager/scripts/ 复用）可共享，不视为关联。
-- 1.2 单元分类：目录型 Skill（14）/ 根级 Skill 文件（8）/ 共享基础设施（scripts、.github 等）/ 其他根级文件（@*.md、mimo_mcp.py，归 meta，见 §2.3）。
+- 1.2 单元分类：目录型 Skill（13）/ 根级 Skill 文件（8）/ 共享基础设施（scripts、.github 等）/ 其他根级文件（@*.md，归 meta，见 §2.3）。
 - 1.3 三类管理路径：**目录型 Skill 与单文件型 Skill 文件（不论是否位于仓库根级）→ 一律开 worktree（第 4 章）**；其他根级文件（非 Skill）→ 标准分支+PR（第 5 章）；meta 变更 → 触发全量 CI。本条中「单文件型 Skill 文件」指以 Skill 定义文件形态存在的单元，含仓库根级 `Skill-*.md` 与任意子目录下的单文件 Skill；worktree 的核心目的是隔离多个相互独立的 Agent 对同一文件的并发修改，避免冲突。
 
 ## 2 Scope 清单
-- 2.1 目录型 Skill（14 个，scope 标识 `dir/<目录名>`）：
+- 2.1 目录型 Skill（13 个，scope 标识 `dir/<目录名>`）：
   - `dir/chrome-devtools`
   - `dir/code-review-combo`
   - `dir/codebase-memory`
   - `dir/deep-discuss`
   - `dir/file-structure-organizer`
   - `dir/github-personal-manager`
-  - `dir/mimo-code-collab`
   - `dir/open-medical-skills`
   - `dir/playwright-360chrome`
   - `dir/policy-audit`
@@ -38,13 +37,13 @@
   | Skill-扫描Skill技能生成xml技能标签.md | `find-skill-to-xml` |
   | Skill-推广文章撰写.md | `promotion-writer` |
   | Skill-滴答清单智能任务解析创建器.md | `ticktick` |
-- 2.3 共享/元 scope（`meta`）：`scripts/`、`.github/`、`README.md`、`CHANGELOG.md`、`AGENTS.md`、`Memory-Data/`、`.githooks/`、`.gitignore`、`.gitattributes`、`@*.md`、`mimo_mcp.py`。其中 `.githooks/`、`.gitignore`、`.gitattributes` 为仓库纪律与门禁配置（`.gitattributes` 承载 §7.3「入库即 LF」的跨平台行尾声明，`* text=auto eol=lf`）；`@*.md`、`mimo_mcp.py` 为其他根级文件，与本文件同走 meta 管理路径（标准分支+PR）。
+- 2.3 共享/元 scope（`meta`）：`scripts/`、`.github/`、`README.md`、`CHANGELOG.md`、`AGENTS.md`、`Memory-Data/`、`.githooks/`、`.gitignore`、`.gitattributes`、`@*.md`。其中 `.githooks/`、`.gitignore`、`.gitattributes` 为仓库纪律与门禁配置（`.gitattributes` 承载 §7.3「入库即 LF」的跨平台行尾声明，`* text=auto eol=lf`）；`@*.md` 为其他根级文件，与本文件同走 meta 管理路径（标准分支+PR）。
 - 2.4 排除与忽略：`.workbuddy/`、`worktrees/`、`_gsdata_/`（GoodSync 本地同步状态目录，仅本机工具使用，忽略规则见仓库级 `.gitignore`）、`reports/`（本地巡检报告目录，不随仓库分发，忽略规则见仓库级 `.gitignore`）、密钥文件（`ref-material-writing/.env` 等，详见 §3.3）。
 - 2.5 清单维护规则：§2.1–§2.4 为机器可重写数据段，由 `scripts/sync-scope-manifest.py --update` 自动生成；人工修改须与脚本输出一致（数量、目录名、name 字段须与脚本扫描结果对齐）。除数据段外，本文件其余纪律章节为人工维护，遵循 §6.1「先更新本文件、再更新引用方」原则；新增/删除目录或根级 Skill 文件必须同步本节（docs-sync-checklist Tier 1 强制）。
 
 ## 3 红线与强制约束
 - 3.1 git 操作前置：任何 git 操作前必须先读本文件（详见 §0.1）；禁止绕过 `AGENTS.md` 直接改动仓库。
-- 3.2 目录型 Skill 改动纪律：只允许在对应 worktree 中改动，禁止在仓库主工作树直接改目录型 Skill 内容。此纪律由 `.githooks/pre-commit` hook 强制拦截——在主工作树（仓库根 checkout，无论检出何分支）提交时，若暂存文件属于目录型 Skill 路径则直接阻断，仅允许 meta scope 文件变更（`.githooks/*`, `scripts/*`, `.github/*`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `Memory-Data/*`, `.gitignore`, `.gitattributes`, `@*.md`, `mimo_mcp.py`）。**密钥与敏感文件原则上不放行**（`.env`、`*.secret`、`providers.json` 等一律不在放行之列，不以"隐藏文件"泛化放行，防止密钥被误放）；白名单中仅 `ref-material-writing/.env`、`web-search/.env`、`code-review-combo/config/providers.json` 三项为**受控例外**（供 §3.3 显式授权范围内的私有仓库提交所需，引入自 PR #45 的同一提交），其能否推入远端分支另受 §3.3 约束。
+- 3.2 目录型 Skill 改动纪律：只允许在对应 worktree 中改动，禁止在仓库主工作树直接改目录型 Skill 内容。此纪律由 `.githooks/pre-commit` hook 强制拦截——在主工作树（仓库根 checkout，无论检出何分支）提交时，若暂存文件属于目录型 Skill 路径则直接阻断，仅允许 meta scope 文件变更（`.githooks/*`, `scripts/*`, `.github/*`, `README.md`, `CHANGELOG.md`, `AGENTS.md`, `Memory-Data/*`, `.gitignore`, `.gitattributes`, `@*.md`）。**密钥与敏感文件原则上不放行**（`.env`、`*.secret`、`providers.json` 等一律不在放行之列，不以"隐藏文件"泛化放行，防止密钥被误放）；白名单中仅 `ref-material-writing/.env`、`web-search/.env`、`code-review-combo/config/providers.json` 三项为**受控例外**（供 §3.3 显式授权范围内的私有仓库提交所需，引入自 PR #45 的同一提交），其能否推入远端分支另受 §3.3 约束。
 - 3.3 密钥与敏感文件：禁止将 `ref-material-writing/.env`、`web-search/.env`、`code-review-combo/config/providers.json` 等密钥文件推入任何公开/远端分支。私有仓库豁免仅限显式授权（授权人、明确范围、留痕，见 MEMORY.md 决策 D-2026-0811-01），且豁免不扩展到公开/远端分支。
 - 3.4 越权操作：禁止未经授权执行 git push、force push、reset --hard、删除分支等破坏性/共享状态操作；Agent 需在权限范围内工作。**授权指用户显式指令；脚本参数 `--confirm` 仅为脚本级安全闸门，不等同用户显式授权**，对外/破坏性动作仍需用户显式确认。
 - 3.5 并发纪律：多 Agent 并发时各守各的 scope，修改不得超出分配范围；发现交叉立即暂停并上报用户（默认协调者）裁决后再继续。**worktree 是本仓库隔离并发修改的主要手段**：任一目录型 Skill 或单文件型 Skill 文件的改动（含根级 `Skill-*.md` 与非根级单文件 Skill）都必须在其专属 worktree 内完成，禁止在主工作树直接改动；主工作树 pre-commit 对这类路径一律拦截，属预期行为而非故障。
@@ -140,7 +139,6 @@
   | `find-skill-to-xml` | 未部署 | `Skill-扫描Skill技能生成xml技能标签.md` | 无（未部署） | 同上 |
   | `promotion-writer` | 未部署 | `Skill-推广文章撰写.md` | 无（未部署） | 同上 |
   | `ticktick` | 未部署 | `Skill-滴答清单智能任务解析创建器.md` | 无（未部署） | 同上 |
-  | `mimo-code-collab` | 未部署 | `mimo-code-collab/` | 无（未部署） | 同上 |
   | `playwright-360chrome` | 未部署 | `playwright-360chrome/` | 无（未部署） | 同上 |
   | `tender-review-kit` | 未部署 | `tender-review-kit/` | 无（未部署） | 同上 |
   | `browser-skill` | 外部安装体 | 无 | `browser-skill/` | 部署态存在、仓库无对应开发态 Skill 源；仅 `Workbuddy专属/wechat-article-search/README.md` 作第三方引用 |
@@ -194,7 +192,7 @@
   - **合并后校验门禁（post-merge gate，2026-11-12 新增）**：任何改动 main 的 PR 合并后、清理分支 / 工作树前，须运行 `node scripts/deploy-skill.cjs --all --verify` 校验全仓库「开发态 ↔ 部署态」副本一致（§7.3 三项判据），`verifyBad > 0` 即阻断清理并回流排查（脚本在存在不一致时以非零退出码中止，绝不静默通过）。该命令零硬编码、离线、只读复采、不写盘；对应离线回归登记于 `scripts/smoke/test_manifest.py`（`deploy-skill-regression`，`--scope meta --project-tests` 调度）。
 
 ## 8 开发态目录型 Skill 最小化纪律
-- 8.1 **范围**：本仓库内全部目录型 Skill（按一级目录计数 14 个；`Workbuddy专属` 为合集目录、其内含子 Skill 不额外计数，统一按该目录 scope 管理）均视为"开发态"（源版本，相对部署副本而言）。本纪律仅约束目录型 Skill；单文件型 Skill 因其为单文件、天然可移植，不在范围内。
+- 8.1 **范围**：本仓库内全部目录型 Skill（按一级目录计数 13 个；`Workbuddy专属` 为合集目录、其内含子 Skill 不额外计数，统一按该目录 scope 管理）均视为"开发态"（源版本，相对部署副本而言）。本纪律仅约束目录型 Skill；单文件型 Skill 因其为单文件、天然可移植，不在范围内。
 - 8.2 **最小状态定义**："最小状态"指版本库/远端中的**跟踪状态**；工作树可临时存在本纪律禁止的文件，但不得纳入版本控制。
 - 8.3 **禁止纳入版本控制的五类文件**（即不跟踪、不提交、不推送）：
   - ① 经网络可下载得到的文件（任一 Agent 阅读 SKILL.md/README 后可自行下载，且来源、版本、获取命令可复现；需登录/付费/特定授权方可获取者不在此列）；
