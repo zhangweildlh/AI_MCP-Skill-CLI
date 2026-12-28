@@ -79,7 +79,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
 1. 仓库根目录：默认值 `D:/Documents/AI_Work_Temp`（允许的硬编码默认值；`AI_Work_Temp` 本身不是仓库项目，仅作各仓库存放根）。由 `config/github-sop.config.sh` 的 `REPO_ROOT` 设定，可改；**用户给出的绝对路径仓库目录优先于此默认值**（见仓库解析规则）。本默认值仅用于"用户只给仓库名"时的本地定位，任何实际 git 操作前仍以路径核验结果为准。
 2. `git` / `gh`：**路径不得硬编码**。每次进入本技能（阶段 0）必须先 `where.exe git` / `where.exe gh` 取实际路径；若 config 显式指定 `GIT_BIN`/`GH_BIN` 且可用则优先用（可选覆盖），否则一律以 `where.exe` 解析结果为准。缺失则按阶段 0 暂停。
 3. GitHub 用户名默认值 `GH_USER=zhangweildlh`（允许的硬编码默认值）；邮箱由 `GH_EMAIL` 提供（仅用于提交身份，非工具路径）；实际用户名以 `sop_resolve_repo.sh` 从 origin 远端提取的拥有者为准，缺 origin 时回退到该默认值。
-4. 排除目录：`.mimocode` 与 `.workbuddy` 及其下所有文件一律不视为 GitHub 仓库或代码文件，任何操作均排除这两目录。
+4. 排除目录：`.workbuddy` 及其下所有文件一律不视为 GitHub 仓库或代码文件，任何操作均排除该目录。
 5. 工具分工：本地版本控制用 `git`，远端读取/搜索/PR/CI/Release 用 `gh`；标准流程不依赖任何 MCP。
 6. 首次部署（自包含闭环）：复制 `config/github-sop.config.template.sh` 为同目录 `config/github-sop.config.sh` 并填入本机值（`cp config/github-sop.config.template.sh config/github-sop.config.sh`）；该实例文件已被 `.gitignore` 忽略、不入库，脚本缺失时自动回退 PATH 解析 git/gh，全新安装无 config 也能运行。
 
@@ -203,7 +203,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
 ## 仓库解析规则
 1. 用户必须明确指定目标仓库（仓库名 或 绝对路径）。未指定时，直接要求用户明确，绝不猜测、不默认。
 2. 若用户提供的是仓库名（非绝对路径）：
-   - 检查 `REPO_ROOT` 根目录（默认值 `D:/Documents/AI_Work_Temp`；用户给出绝对路径时优先）的一级子目录中是否存在该名称（排除 `.mimocode`、`.workbuddy`）。
+   - 检查 `REPO_ROOT` 根目录（默认值 `D:/Documents/AI_Work_Temp`；用户给出绝对路径时优先）的一级子目录中是否存在该名称（排除 `.workbuddy`）。
    - 存在 → 校验该子目录是否为标准 GitHub 仓库（含 `.git`）；是则以该路径作为仓库目录继续，否则报告"该名称目录不是标准 GitHub 仓库"并终止。
    - 不存在 → 立即要求用户提供绝对路径的仓库目录；同时调用 `gh` 搜索远端是否存在该仓库（如 `gh repo view <login>/[仓库名]` 或 `gh search repos "[仓库名]"`，`<login>` 默认 `zhangweildlh`，取 config 的 `GH_USER`）。
    - 若远端搜索也无结果 → 报告错误并终止：「仓库 [仓库名] 在本地根目录与远端 GitHub 均不存在，请确认名称或提供绝对路径」。
@@ -503,7 +503,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
 ### 示例二（边界场景）
 用户输入：「同步一下仓库」
 助手处理：
-1. 用户未指定仓库名 → 依仓库解析规则第 1 条，列出默认根目录下所有一级子目录（排除 `.mimocode`、`.workbuddy`）请用户明确选哪个，不猜测。
+1. 用户未指定仓库名 → 依仓库解析规则第 1 条，列出默认根目录下所有一级子目录（排除 `.workbuddy`）请用户明确选哪个，不猜测。
 2. 用户选 dynamic-mcp 后，`cd` 到技能根目录，按工作流三：先按「配置校验与远端模式自动判定」确认远端模式，再 `bash scripts/sop_sync_precheck.sh <路径>` 看状态，最后按需跑 `sop_sync_pull_ff.sh`（自有仓库模式仅此一项）；fork 模式才另跑 `sop_sync_upstream.sh`（均加 `--confirm`）。
 
 ### 示例三（工具缺失，阶段 0 暂停）

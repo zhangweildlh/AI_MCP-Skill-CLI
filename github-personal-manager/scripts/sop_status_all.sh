@@ -40,7 +40,7 @@
 #   - 默认不 fetch（不联网），仅当显式 --fetch 才尝试联网；远端引用陈旧时建议 --fetch --confirm。
 #   - 复用 scripts/lib/sop-common.sh 的状态探测逻辑，不重复实现配置加载与状态探测。
 #   - 扫描前先确认 REPO_ROOT 存在；对每个候选子目录先确认含 .git 才是 git 仓库，
-#     跳过非仓库目录；自动排除 .mimocode / .workbuddy 目录。
+#     跳过非仓库目录；自动排除 .workbuddy 目录。
 #<!--HELP-END-->
 set -uo pipefail
 
@@ -116,7 +116,7 @@ fi
 REPO_ROOT="$(cd "$REPO_ROOT" && pwd)"
 
 # 排除列表（逗号分隔的目录名）
-EXCLUDE=".mimocode,.workbuddy"
+EXCLUDE=".workbuddy"
 
 # 模式描述
 if [ "$FETCH" -eq 1 ]; then
@@ -218,7 +218,7 @@ if [ -n "$_sop_status_toplevel" ] && [ -n "$_sop_status_abs" ]; then
     # 遍历 REPO_ROOT 下第一级子目录（含点目录，再用排除列表过滤）
     while IFS= read -r -d '' sub; do
       name="$(basename "$sub")"
-      # 排除 .mimocode / .workbuddy
+      # 排除 .workbuddy
       case ",$EXCLUDE," in
         *",$name,"*) continue ;;
       esac
@@ -231,7 +231,7 @@ else
   # 遍历 REPO_ROOT 下第一级子目录（含点目录，再用排除列表过滤）
   while IFS= read -r -d '' sub; do
     name="$(basename "$sub")"
-    # 排除 .mimocode / .workbuddy
+    # 排除 .workbuddy
     case ",$EXCLUDE," in
       *",$name,"*) continue ;;
     esac

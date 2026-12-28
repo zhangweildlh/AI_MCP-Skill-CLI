@@ -7,13 +7,13 @@
 #   针对 scripts/sop_status_all.sh 的行为契约，用临时 git 仓库模拟多 fork 场景，
 #   共六条用例：
 #     1. 总览正确性：落后/领先/脏/未推送 四类状态被正确汇总，非仓库目录被跳过，
-#        .mimocode/.workbuddy 被排除；
+#        .workbuddy 被排除；
 #     2. --help：打印 HELP 标记块并以 0 退出；
 #     3. REPO_ROOT 不存在：中文报错且退出码非 0；
 #     4. --fetch（无 --confirm）：dry-run，仅打印将对各仓库执行的 git fetch，不真正抓取
 #        （落后数保持陈旧值）；
 #     5. --fetch --confirm：真正执行 git fetch，刷新后落后数被正确揭示；
-#     6. 排除目录：.mimocode 与 .workbuddy 不被当作仓库扫描。
+#     6. 排除目录：.workbuddy 不被当作仓库扫描。
 #
 # 【用途 / 使用场景】
 #   1. 修改 sop_status_all.sh 后的回归验证；
@@ -64,7 +64,7 @@ status_all_push_to_origin() {
   "$GIT_BIN" -C "$tmp" push -q "$ORIGIN_REMOTE" "$MAIN_BRANCH"
 }
 
-# 构建「总览」场景夹具：repoA(落后1,已fetch可知) / repoB(领先1,未推送) / repoC(脏) / notarepo / .mimocode
+# 构建「总览」场景夹具：repoA(落后1,已fetch可知) / repoB(领先1,未推送) / repoC(脏) / notarepo
 status_all_build_summary_fixture() {
   local fx; fx="$(make_fixture)"
   # repoA: 落后 1（fetch 过，状态可知）
@@ -85,7 +85,7 @@ status_all_build_summary_fixture() {
   # 非仓库目录（应被跳过）
   mkdir -p "$fx/notarepo"
   # 排除目录（不应被扫描）
-  mkdir -p "$fx/.mimocode" "$fx/.workbuddy"
+  mkdir -p "$fx/.workbuddy"
   echo "$fx"
 }
 
@@ -97,7 +97,7 @@ status_all_build_fetch_fixture() {
   status_all_push_to_origin "$originD"
   # 刻意不 fetch repoD，使其 origin/main 引用陈旧（默认态落后=0）
   mkdir -p "$fx/notarepo"
-  mkdir -p "$fx/.mimocode"
+  mkdir -p "$fx/.workbuddy"
   echo "$fx"
 }
 
@@ -118,10 +118,10 @@ test_status_all_summary() {
   printf '%s' "$out" | grep -q "落后>0=1" || { echo "    落后计数错误"; ok=0; }
   printf '%s' "$out" | grep -q "领先>0=1" || { echo "    领先计数错误"; ok=0; }
   # 排除目录不应以仓库形式出现
-  if printf '%s' "$out" | grep -q "mimocode" || printf '%s' "$out" | grep -q "workbuddy"; then
-    echo "    .mimocode/.workbuddy 不应被扫描"; ok=0
+  if printf '%s' "$out" | grep -q "workbuddy"; then
+    echo "    .workbuddy 不应被扫描"; ok=0
   fi
-  if [ "$ok" -eq 1 ]; then pass "总览：落后/领先/脏/未推送汇总正确，跳过非仓库，排除 .mimocode/.workbuddy"; return 0; fi
+  if [ "$ok" -eq 1 ]; then pass "总览：落后/领先/脏/未推送汇总正确，跳过非仓库，排除 .workbuddy"; return 0; fi
   fail "总览输出: $out"; return 1
 }
 
@@ -179,10 +179,10 @@ test_status_all_exclude_dirs() {
   local out rc
   out="$(bash "$SCRIPT" --root "$fx" 2>&1)"; rc=$?
   if [ "$rc" -ne 0 ]; then fail "排除用例非零退出 rc=$rc out=$out"; return 1; fi
-  if printf '%s' "$out" | grep -qE "\[[0-9]+\] \.mimocode" || printf '%s' "$out" | grep -qE "\[[0-9]+\] \.workbuddy"; then
+  if printf '%s' "$out" | grep -qE "\[[0-9]+\] \.workbuddy"; then
     fail "排除目录被当作仓库扫描: $out"; return 1
   fi
-  pass "排除目录 .mimocode/.workbuddy 未被当作仓库扫描"
+  pass "排除目录 .workbuddy 未被当作仓库扫描"
   return 0
 }
 
@@ -191,4 +191,4 @@ register_test "L2-status_all: --help 打印 HELP 块并以0退出" test_status_a
 register_test "L2-status_all: REPO_ROOT 不存在中文报错且非0退出" test_status_all_missing_root
 register_test "L2-status_all: --fetch 默认 dry-run 不真正抓取" test_status_all_fetch_dryrun
 register_test "L2-status_all: --fetch --confirm 真正抓取并刷新" test_status_all_fetch_confirm
-register_test "L2-status_all: 排除 .mimocode/.workbuddy 目录" test_status_all_exclude_dirs
+register_test "L2-status_all: 排除 .workbuddy 目录" test_status_all_exclude_dirs
