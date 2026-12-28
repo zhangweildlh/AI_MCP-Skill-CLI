@@ -61,11 +61,9 @@ file_number: 5
 | 分组 | 功能 | 用途 |
 | ------ | ------ | ------ |
 | codebase-memory-mcp | 本地代码知识图谱/影响面分析（15 工具，纯本地） | 代码理解、调用链、影响面、死代码、本地 git 变动 impact |
-| filesystem | 本地文件读写、目录列表、文件树、移动/删除 | 本地文档与代码文件 CRUD |
 | firecrawl-mcp | 多引擎网页搜索与抓取（scrape/map/search/crawl/extract… 26 工具） | 实时网络信息、抓取、结构化提取；作为 gh 优先原则的网页回退通道 |
 | sequential-thinking | 顺序思考链 | 多步推理拆解 |
 | TickTick | 待办事项 | 任务管理 |
-| Everything-search（安装路径见主文件规则二本地工具表） | 本地文件名/路径全文检索 | 快速定位本地文件 |
 
 > 注：`playwright-360chrome`（浏览器自动化）当前在 `dynamic-mcp.json` 中标为 `"enabled": false`，未出现在连接分组中；如需启用须先修改配置并重启代理。
 

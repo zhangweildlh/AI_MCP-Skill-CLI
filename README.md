@@ -61,6 +61,7 @@
   - **AnySearch CLI**：联网补全双引擎之一。ref-material-writing 已**自包含内嵌** AnySearch CLI 副本（`scripts/anysearch_cli.py` + `scripts/shared/` + 技能根 `.env`，API Key 由技能根 `.env` 自动加载），内部所有引用统一为基于技能目录的相对路径 `scripts/anysearch_cli.py`，**不依赖任何外部 Skill**（原 `anysearch-skill` 已于 2026-07-23 退役；`web-search` 亦自带独立副本）。
   - **Firecrawl MCP**：双引擎之二（search/scrape/extract/agent/map/crawl/batch/interact），经 Dynamic-mcp 中继或直接直连。
   - **Dynamic-mcp MCP**：`mcp__Dynamic-mcp__list_groups / get_dynamic_tools / call_dynamic_tool`。
+  - **本地检索能力**：以会话启动 `list_groups` 实测返回的分组为准；文件定位与内容检索由 WorkBuddy 内置 Glob/Grep 与代码图谱承担。
   - **UV / Python 环境**：`uv run --project D:/Tools/Assembly/python/myenv` 运行 AnySearch CLI。
   - **原生 `web_search` / `web_fetch`**：双引擎不可用时的补偿/降级通道。
   - **网络访问**。
