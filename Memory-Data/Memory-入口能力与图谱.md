@@ -15,7 +15,7 @@ role: "能力台账层"
 theme: "dynamic-mcp 统一入口 / codebase-memory-mcp 代码图谱 / memory-mgr.py 的单工具调用说明 / 本机常驻后台进程 / markitdown 文档转 Markdown 调用"
 scope_in: "要调用 dynamic-mcp 或查可用工具分组时（调用三步 + 分组清单）；要理解代码 / 查调用链 / 影响面 / 死代码时（codebase-memory-mcp 本地代码知识图谱的接入与单工具用法）；要维护记忆文件时（memory-mgr.py 的位置 / 用途 / 常用命令 / 注意事项）；要启动或排查本机常驻后台进程时（启动器双形态的触发约束与 DMCP 端口占用、UI 自动化抓取代理的监听端口与输出编码约束）；要把 Office / PDF / HTML 等文件转为 Markdown 供分析或引用时（markitdown 本机部署的调用入口、已装依赖、格式边界与复用优先纪律）"
 scope_out: "多个工具/多技能协同的作业流程（如搜索 SOP）→ 子文件6；能力使用中的踩坑 → 子文件4；环境禁令 → 子文件1；GitHub 流程 → 子文件3"
-summary: "Dynamic-mcp统一能力入口、codebase-memory-mcp 本地代码知识图谱（mimo-mcp 当前已停用）"
+summary: "Dynamic-mcp统一能力入口、codebase-memory-mcp 本地代码知识图谱"
 keywords: ["dynamic-mcp", "技能", "DeusData", "图谱"]
 priority: "high"
 status: "active"
@@ -67,7 +67,7 @@ file_number: 5
 | TickTick | 待办事项 | 任务管理 |
 | Everything-search（安装路径见主文件规则二本地工具表） | 本地文件名/路径全文检索 | 快速定位本地文件 |
 
-> 注：`mimo-mcp`（mimo.code 协同）与 `playwright-360chrome`（浏览器自动化）当前在 `dynamic-mcp.json` 中标为 `"enabled": false`，未出现在连接分组中；如需启用须先修改配置并重启代理。
+> 注：`playwright-360chrome`（浏览器自动化）当前在 `dynamic-mcp.json` 中标为 `"enabled": false`，未出现在连接分组中；如需启用须先修改配置并重启代理。
 
 ---
 
