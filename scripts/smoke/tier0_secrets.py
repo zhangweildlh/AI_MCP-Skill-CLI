@@ -50,14 +50,13 @@ ALLOW_PATTERNS = [
 
 # ---- 路径级扫描豁免（仅私有仓库生效，方案 Y 密钥文件豁免）----
 # 判定：仓库可见性为 private 时豁免生效；public 下豁免全部失效（防密钥外泄）。
-#   mimo_mcp.py                          2026-08-17 授权：真实 OpenAI 密钥，私有可见性兜底
 # 与 ALLOW_PATTERNS 的关系：此处为「已知密钥文件」级豁免，避免把真实密钥伪装成
 # 「占位符误判」，保持值级语义干净。
 # 注意：ref-material-writing/.env（2026-08-19 转公开决策作废 D-2026-0811-01，绝不入库）、
 # web-search/.env（2026-08-11 决议「绝不入库」）与
 # code-review-combo/config/providers.json（仅本地保留、绝不入库）均属「绝不入库」类，
 # 一律不豁免、保持扫描阻断（误暂存时仍会被拦截，防外泄双保险）。
-EXEMPT_SCAN_PATHS = {"mimo_mcp.py"}
+EXEMPT_SCAN_PATHS = set()
 
 
 def _repo_is_private() -> bool:
