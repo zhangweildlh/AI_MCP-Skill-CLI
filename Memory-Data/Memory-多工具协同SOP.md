@@ -34,36 +34,34 @@ file_number: 6
 
 > 工具本身的接入方式、清单与适用边界见 [`## 5-2 codebase-memory-mcp 本地代码知识图谱（经 dynamic-mcp 接入）`](file:///D:/Documents/AI_MCP-Skill-CLI/Memory-Data/Memory-入口能力与图谱.md#5-2-codebase-memory-mcp-本地代码知识图谱经-dynamic-mcp-接入)（单向引用，不重述；本文件只描述多工具按步骤协同）。
 
-**分组示例快照（非运行期权威）**：Everything-search（文件名/全文检索）、codebase-memory-mcp（代码图谱/影响面）、firecrawl-mcp（联网检索/抓取）、sequential-thinking（分步推理）、filesystem（本地文件读写）、TickTick（待办）。运行期可用分组**一律以会话首条消息 `list_groups` 实测返回为准**（见 [`## 5-1 Dynamic-mcp统一能力入口`](file:///D:/Documents/AI_MCP-Skill-CLI/Memory-Data/Memory-入口能力与图谱.md#5-1-dynamic-mcp统一能力入口)），不得据本快照推断当前连接状态。
+**分组示例快照（非运行期权威）**：codebase-memory-mcp（代码图谱/影响面）、firecrawl-mcp（联网检索/抓取）、sequential-thinking（分步推理）、TickTick（待办）。运行期可用分组**一律以会话首条消息 `list_groups` 实测返回为准**（见 [`## 5-1 Dynamic-mcp统一能力入口`](file:///D:/Documents/AI_MCP-Skill-CLI/Memory-Data/Memory-入口能力与图谱.md#5-1-dynamic-mcp统一能力入口)），不得据本快照推断当前连接状态。
 
-1. **并行执行**：快速定位工具（Everything-search）+ 深度分析工具（codebase-memory-mcp 图谱）
+1. **并行执行**：本地检索工具（WorkBuddy Glob / Grep）+ 深度分析工具（codebase-memory-mcp 图谱）
 2. **验证链**：初步结果 → 二次确认 → 语义验证 → 上下文扩展
 3. **Token最小化**：精确查询、结果限制、分阶段获取、缓存利用
 4. **错误处理与降级链**：
-   - Everything-search 失败 → 降级到 WorkBuddy Grep + 目录遍历
    - 本地语义代码搜索 → 优先 codebase-memory-mcp 的 `search_graph`（semantic_query 向量模式）；无向量结果时退 `search_code`（图增强 grep）
    - codebase-memory-mcp 未索引/覆盖不足 → 先 `check_index_coverage` 确认 gap，再退化 WorkBuddy Grep + git grep 基础代码搜索
 
 ## 6-2 场景1：所有硬盘所有目录查找文件
-1. 使用 `everything_search` 搜索文件名或类型
-   - 语法：`ext:pdf` 查找PDF文件
-   - 语法：`filename:config*` 查找以config开头的文件
-   - 语法：`path:D:\Projects\*` 限制在特定路径
-2. 需要更精确验证时使用 WorkBuddy Glob
+1. 使用 WorkBuddy Glob 按名称、扩展名与路径模式定位文件
+   - 按扩展名过滤：如 `**/*.pdf`
+   - 按名称过滤：如 `**/config*`
+   - 限定目录范围后缩小匹配集
+2. 需要文件名级全盘快速定位时，可结合本机已安装的文件名检索工具辅助
 
 ## 6-3 场景2：所有硬盘所有目录查找关键词/内容/字符串
-1. 使用 `everything_search` 进行全文内容搜索（`content:` 前缀）
-   - 语法：`content:"函数名"` 查找包含特定函数名的文件
-   - 语法：`content:TODO ext:md` 查找Markdown文件中的TODO
-2. 对结果使用 WorkBuddy Grep 进行二次确认（尤其复杂正则）
-3. 代码搜索需理解上下文时，使用 codebase-memory-mcp 的 `search_graph`（semantic_query 向量模式）进行语义搜索
+1. 使用 WorkBuddy Grep 进行内容检索（支持复杂正则与上下文）
+   - 代码搜索需理解上下文时，使用 codebase-memory-mcp 的 `search_graph`（semantic_query 向量模式）进行语义搜索
+2. 对结果进行二次确认（尤其复杂正则与大小写/编码边界）
+3. 大范围检索前先按目录或扩展名收敛范围
 
 ## 6-4 场景3：所有硬盘所有目录进行语义搜索
-1. 使用 Everything-search 预过滤文件类型（`.py, .js, .ts, .java, .cpp, .md` 等）
+1. 先按文件类型（`.py, .js, .ts, .java, .cpp, .md` 等）收敛候选集
 2. 使用 codebase-memory-mcp 的 `search_graph`（semantic_query）进行语义核心搜索
    - 示例：查找"处理用户登录验证"相关的代码
 3. 使用 WorkBuddy Grep 检查结果中的关键标记
-4. 对关键结果使用 Everything-search 获取周边内容
+4. 对关键结果读取周边上下文确认语义
 
 ## 6-5 场景4：代码编辑任务中符号/定义/关系/调用链/继承/数据流搜索
 1. 使用 codebase-memory-mcp 的 `get_architecture` 获取架构概览
@@ -74,26 +72,26 @@ file_number: 6
 6. 使用 WorkBuddy Grep 或 git grep 在特定文件中定位精确位置
 
 ## 6-6 场景5：代码编辑任务中调用链追踪
-1. 使用 Everything-search 或 WorkBuddy Grep 确定目标函数位置
+1. 使用 WorkBuddy Grep 或 git grep 确定目标函数位置
 2. 使用 codebase-memory-mcp 的 `trace_path` 进行调用链分析
    - 正向追踪：从目标函数出发查看调用的函数
    - 反向追踪：查看调用目标函数的函数
 3. 使用 codebase-memory-mcp 的 `search_graph` 检查路径中函数的语义相似性
-4. 使用 Everything-search 排除测试文件或生成代码
+4. 结合目录列表排除测试文件或生成代码
 5. 通过 trace_depth 参数控制追踪深度
 
 ## 6-7 场景6：代码编辑任务中影响面分析
-1. 使用 Everything-search 或 git grep 确定变更点精确位置
+1. 使用 WorkBuddy Grep 或 git grep 确定变更点精确位置
 2. 使用 codebase-memory-mcp 的 `detect_changes` 扫描影响面
 3. 使用 `trace_path` 确认关键调用路径
 4. 使用 codebase-memory-mcp 的 `search_graph` 查找可能受影响但未直接调用的相关代码
-5. 使用 Everything-search 搜索可能包含相关注释或文档的文件
+5. 使用 WorkBuddy Grep 搜索可能包含相关注释或文档的文件
 6. 生成影响等级分类报告（直接影响、间接影响、潜在影响）
 
 ## 6-8 场景7：代码编辑任务中架构概览
 1. 使用 codebase-memory-mcp 的 `get_architecture` 获取全局架构
 2. 结合热点输出识别修改频繁的区域
-3. 使用 Everything-search 快速获取文件类型分布
+3. 结合目录树获取文件类型分布
 4. 对重要架构节点使用 codebase-memory-mcp 的 `search_graph`/`get_code_snippet` 检查其实现一致性
 5. （可选）结合 git 工具分析架构变化趋势
 

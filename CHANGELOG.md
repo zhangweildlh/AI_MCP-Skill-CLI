@@ -3,6 +3,7 @@
 ## [2026-12-28]
 
 ### Removed
+- **meta / 记忆体系：清理已注销的两项本地文件读写与全盘检索 MCP 服务的文档引用**：两项服务已从聚合器配置注销且本机安装包、命令入口与缓存已清理，同步移除 `Memory-Data/Memory-入口能力与图谱.md` 分组表 2 行及 `Memory-Data/Memory-多工具协同SOP.md` §6-1~§6-8 中相关步骤与示例，保留原有章节编号，本地检索路径统一由 WorkBuddy Glob/Grep 与代码图谱承担。验证：记忆体系 `test_memory_system.py` 35/35、`memory-mgr.py --no-interactive verify` 五项全过；远端 CI 见本轮合并请求。
 - **meta / 全仓库：注销 MiMo 与 REA 两套独立无关对象的全部活跃残留**：按「独立词段」口径（排除 `read`/`reason`/`real`/`README` 等仅含字母子串的普通词）全仓内容与代码级搜索，确认 7 项本体文件（`mimo_mcp.py`、`mimo-code-collab/` 6 文件）、19 文件 87 行引用、1 个未跟踪历史压缩包与 `.mimocode` 生态衍生残留。本轮清理：①删除本体与 `mimo_mcp.py` 密钥豁免（`EXEMPT_SCAN_PATHS` 置空）；②摘除 `AGENTS.md` §1.2/§2.1/§2.3/§3.2/§7.2.1/§8.1 登记与目录计数（14→13）、`.githooks/pre-commit` 与 `scripts/sop_scope_check.sh` 放行清单、`README.md` 第 6 项与详细说明第 6 节并重编号；③移除 `Memory-Data` 中 MiMo 自动激活条目与停用注记；④删除 2 篇 REA 专属方法论文档并泛化另 2 篇中的 REA 特指表述；⑤移除 `code-review-combo` provider 配置中的 MiMo 模型条目、`github-personal-manager` 与 `Workbuddy专属` 的 `.mimocode` 排除逻辑与宿主路径；⑥删除未跟踪的 MiMo 安装存档压缩包。`CHANGELOG.md` 历史流水与工作区/GoodSync 历史日志按事实留痕原则不回改。验证：仓库冒烟与记忆体系验收、部署一致性校验见本轮提交记录。
 
 ## [2026-12-25]
