@@ -1,0 +1,16 @@
+{
+  "_comment": "配置模板：复制为 config.json 后按本机实际情况填写；所有键均可被命令行参数或环境变量覆盖（命令行 > 环境变量 > 本文件 > 默认值）。不要把含真实凭据的 config.json 提交到版本库。",
+  "mcp_url": "http://<设备局域网IP>:1236/mcp",
+  "mcp_token": "<MCP Bearer Token>",
+  "mcp_config": "",
+  "web_url": "http://<设备局域网IP>:1122",
+  "web_port": 1122,
+  "batch_size": 50,
+  "check_timeout": 240,
+  "debug_timeout": 45,
+  "connect_workers": 16,
+  "connect_timeout": 10,
+  "max_fix_rounds": 3,
+  "keyword": "测试",
+  "delete_failed": false
+}
