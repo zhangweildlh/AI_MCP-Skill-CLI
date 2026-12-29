@@ -5,6 +5,7 @@
 ### Added
 - **dir/legado-source-doctor：迁入书源五链路体检与自动精修自包含目录型 Skill**：以本地书源 JSON 或 Web/MCP 双服务实时书源为输入，完成预筛、五链路实测（搜索/详情/目录/正文/JS-规则-正则）、规则自动精修、真机复验、保态回写与失效源处置闭环。15 文件自包含（SKILL.md、配置模板、3 篇 references、10 个纯标准库脚本 + 回归自检）；跨机兼容，端点/凭据由命令行、环境变量或配置文件提供，不硬编码本机路径与地址；已剔除对其他技能的提及与指向，并清除审计文件与审计产出物。部署态无同名目录，登记于 `AGENTS.md` §7.2.1 未部署补充表。验证：`scripts/selftest.py` 23/23 PASS、Tier1 结构冒烟合法、仓库 smoke 与远端 CI 全绿。
 - **dir/legado-explore-fixer：迁入发现链路专项自包含目录型 Skill**：覆盖书源发现分类入口 `exploreUrl`、发现列表规则 `ruleExplore`、URL 边界与发现容器治理（来源确认、全量检测、多入口复测、DOM 逆向与真机精修、保态写回、三层终检、容器准入剔除与分层诊断修复闭环）。33 文件自包含（SKILL.md、配置模板、3 篇 references、28 个纯标准库脚本 + 离线契约回归自检）；跨机兼容，端点/凭据由命令行、环境变量或配置文件提供，不硬编码本机路径与地址；已剔除对其他技能的提及与指向，并清除审计文件与审计产出物。部署态无同名目录，登记于 `AGENTS.md` §7.2.1 未部署补充表。验证：`scripts/selftest.py` 18/18 PASS、真机冒烟全量发现检测 55 源 PASS 46 / NO_RESULT 6 / FAIL 3、仓库 smoke 与远端 CI 全绿。
+- **meta / 部署登记：将 `dir/legado-source-doctor` 与 `dir/legado-explore-fixer` 由 §7.2.1 未部署补充表升入 §7.2 已部署主表**：两行实测列均由 `scripts/gen-registry-row.cjs --skill <name> --ref main` 唯一生成器复采整行替换（15 文件 / 105673 B / 2234 行 / 0 CR，聚合 md5 `53cd9c94…`；33 文件 / 214276 B / 4506 行 / 0 CR，聚合 md5 `32957887…`），供合并后经 §7.7 唯一入口 `scripts/deploy-skill.cjs` 覆盖部署到用户级 skills 目录。
 
 ## [2026-12-28]
 
