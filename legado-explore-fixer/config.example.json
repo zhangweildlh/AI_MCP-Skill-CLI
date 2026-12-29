@@ -1,0 +1,28 @@
+{
+  "_说明": "配置模板：复制本文件为 config.json 后按本机实际情况填写。所有键均可被命令行参数或环境变量覆盖（命令行 > 环境变量 > 本文件 > 内置默认值）。不要把含真实凭据的 config.json 提交到版本库。",
+  "mcp_bridge_config": "",
+  "_mcp_bridge_config说明": "含 mcpServers.legado 的桥接配置文件路径；留空时脚本按 环境变量 LEGADO_MCP_CONFIG → config/dynamic-mcp.json → 用户目录 .workbuddy/dynamic-mcp.json → /etc/legado/dynamic-mcp.json 顺序探测。也可直接用环境变量 LEGADO_MCP_URL 与 LEGADO_MCP_TOKEN 跳过配置文件。",
+  "mcp_group": "legado",
+  "web_service": {
+    "_说明": "Web 服务基地址；留空时从 MCP 端点推导主机 + 默认端口。Web 无容器接口，仅承担全量书源读写。",
+    "url": "",
+    "default_port": 1122,
+    "_端口说明": "也可由环境变量 LEGADO_WEB_PORT 或 LEGADO_WEB_URL 覆盖。",
+    "user_state_fields": ["enabled", "enabledExplore", "customOrder", "weight", "respondTime", "bookSourceGroup"]
+  },
+  "work_dir": "_work",
+  "default_group": "",
+  "_default_group说明": "目标分组标记，例如「第一版主」；留空表示不按分组过滤。命令行 --group 优先于此处。",
+  "timeouts": {
+    "detect": 40,
+    "refine": 35,
+    "eval_js": 60
+  },
+  "limits": {
+    "max_entries_per_source": 4,
+    "html_limit": 90000,
+    "container_batch_size": 50,
+    "detect_batch_pause_sec": 0.2
+  },
+  "_python": "所有脚本用当前 Python 解释器运行（形如 python <脚本名>.py）；解释器路径与依赖由本机自行管理，脚本只依赖标准库。"
+}
