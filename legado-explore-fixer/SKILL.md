@@ -1,0 +1,166 @@
+---
+name: legado-explore-fixer
+description: 阅读（Legado）书源「发现分类规则 + URL 边界 + 发现容器」专项检测修复技能。对一批书源实测发现页能否解析出书籍，多入口复测区分入口错配与规则失效，逐站 DOM 逆向自动派生候选规则并用真机调试实测择优，然后保态写回书源文件与手机端，维护发现容器（追加/复测剔除/诊断修复闭环）并给出三层终检。触发词：发现页、发现分类、发现容器、exploreUrl、ruleExplore、发现规则失效、分类入口、URL 边界、发现页无书、容器追加、容器剔除、发现规则修复。
+---
+
+# Legado 发现链路专项体检与容器治理（legado-explore-fixer）
+
+本技能只处理一条链路：**发现页**。从书源来源确认、全量检测、多入口复测、DOM 逆向与真机精修，到书源文件与手机端保态写回、发现容器治理、三层终检，形成可断点续跑的闭环。
+
+## 速查索引
+
+| 场景 | 章节 |
+|---|---|
+| 本技能管什么、不管什么 | `## 2. 适用范围与边界` |
+| 发现链路的名词与数据流 | `## 3. 术语与数据流` |
+| 判定口径：什么算通过、什么算失效 | `## 4. 判定口径` |
+| 七个阶段各自做什么 | `## 5. 阶段流程` |
+| 每个脚本的职责与参数 | `## 6. 脚本索引` |
+| 端点、凭据、路径如何配置 | `## 7. 配置与跨机兼容` |
+| 哪些动作必须人工确认 | `## 8. 红线与人工确认点` |
+
+配套 references 位于技能根目录的 references 目录，共三篇：发现链路阶段细则、容器准入剔除与五层判据、方法论与生态参考。
+
+## 2. 适用范围与边界
+
+**适用**：批量体检并修复一批书源的发现分类入口 `exploreUrl`、发现列表规则 `ruleExplore` 与 URL 边界；把经验证的源追加进手机端发现页容器；对既有容器做复测剔除与分层诊断。
+
+**不适用**：搜索、正文、详情、目录四条链路的规则修复；站点需登录或纯接口加密导致 JS 环境取不到 HTML 的场景（标注站点侧不可修，不强修）。
+
+**自包含性**：配置模板、客户端、判据与回归脚本全部内置于本技能目录。
+
+## 3. 术语与数据流
+
+- **发现分类入口 `exploreUrl`**：发现页顶部分类标签从哪来。三种格式：JSON 数组、多行 `标题::URL`、脚本动态生成。它不是列表解析规则。
+- **发现列表规则 `ruleExplore`**：点开分类后如何从页面取出书（列表容器 `bookList`、书名 `name`、详情链接 `bookUrl`）。
+- **发现容器**：手机端发现页的卡片配置，按源主键挂载，受目标分组名约束。容器接口只在 MCP 侧，Web 服务不提供。
+- **精确覆盖矩阵**：逐源按主键查询容器并解析分组名精确匹配，突破列表响应的长度截断；截断时禁止清空重建，只能追加。
+- **三层验证**：文件完整性 → 容器结构层 → 内容层抽检。
+
+数据流：
+
+```text
+[来源确认] → [全量检测] → [多入口复测] → [DOM 逆向 + 真机精修]
+   → [写回权威文件] → [Web 保态同步] → [覆盖分析 + 准入追加]
+   → [三层终检] → [容器复测剔除 / 分层诊断 / 修复闭环]
+```
+
+## 4. 判定口径
+
+本节是本技能的唯一权威口径定义，后续章节与 references 只引用不重述。
+
+### 4.1 发现链路通过判据
+
+| 判定 | 条件 | 处置 |
+|---|---|---|
+| 通过 | 真机调试输出的书籍总数大于 0 | 进入写回与容器准入候选 |
+| 失败 | 书籍总数为 0，且多入口复测后仍无入口可用 | 进入 DOM 逆向与精修 |
+| 无入口 | 解析不出可用分类地址 | 先修解析器，不进入精修 |
+| 站点侧不可修 | 网络重置、错误页、需登录、空下载链接、缺协议 | 标注不可修，停止重试 |
+| 瞬时或证据不足 | 单轮失败、多轮结论冲突、无法判定 | 保留待复测，不写成源已死 |
+
+### 4.2 入口与规则的分流
+
+单入口失败不等于规则失效。复测所有分类入口后：
+
+- 任一入口通过 → 判为**入口错配**，把该有效入口提到首位即可，不改规则。
+- 所有入口都失败 → 才进入**规则失效**处理流程。
+
+### 4.3 容器准入与剔除的非对称口径
+
+- 导入侧（新增容器）：从严。只接纳实测通过或入口重排通过的源，任何失效、未验证、非 http(s) 主键一律拒绝并输出拒绝台账。
+- 删除侧（剔除既有容器）：从宽。已验证通过的源一律保护；证据不足一律保留；只有多轮稳定死链或明确失效码才允许剔除。
+
+完整判据与五层失效码见 `references/容器准入剔除与五层判据.md`。
+
+## 5. 阶段流程
+
+| 阶段 | 脚本 | 关键产出 |
+|---|---|---|
+| 0 来源确认 | `collect_sources.py`、`web_consistency.py` | 来源清单、实时源快照、一致性结论 |
+| 1 全量检测 | `detect.py` | 检测结果 |
+| 2 多入口复测 | `retry_focused.py` | 复测结果与入口重排清单 |
+| 3 DOM 逆向与精修 | `probe_dom.py`、`refine.py` | 候选发现规则与精修结果 |
+| 4 写回权威文件 | `apply_to_file.py` | 更新后的权威文件与备份 |
+| 5 同步与容器维护 | `sync_via_web.py`、`analyze_coverage.py`、`append_verified.py` | 同步结果、覆盖矩阵、追加结果 |
+| 6 三层终检 | `verify_dual.py` | 单一权威结论 |
+| 6+ 至 6+++ 维护段 | `prune_dead_containers.py`、`diagnose_containers.py`、`repair_containers.py`、`align_file_from_web.py` | 预览清单与执行结果 |
+
+各阶段目标：阶段 0 确认来源与目标分组并取实时快照；阶段 1 逐源实测发现页书籍总数；阶段 2 区分入口错配与规则失效；阶段 3 抓分类页结构自动派生候选并真机实测择优；阶段 4 写回入口顺序与发现规则并自动备份；阶段 5 保态同步并按准入判据追加容器；阶段 6 逐层核验并输出单一权威结论；维护段负责既有容器复测剔除、分层诊断修复与外部实时态对齐。
+
+各阶段命令、参数、验证信号见 `references/SOP-发现链路执行细则.md`。
+
+## 6. 脚本索引
+
+全部脚本位于 `scripts/`，只依赖 Python 标准库，可用任意 Python 3.8+ 运行，参数一律用 `--help` 查证。
+
+| 分组 | 脚本 | 职责 |
+|---|---|---|
+| 底座 | `mcp_client.py` | MCP 客户端：端点与凭据多来源解析、通道占用退避重试 |
+| 底座 | `web_client.py` | Web 客户端：全量与单源读取、批量写回、保态载荷构造与用户态核验 |
+| 底座 | `common.py` | 公共函数：分类入口三格式解析、URL 归一化、书籍总数解析、容器列表截断安全计数、逐源精确覆盖矩阵、根因过滤、长任务进度与超时 |
+| 底座 | `container_rules.py` | 容器失效判据唯一事实源：五层失效码、HTTP 细分码、容器字段层缺陷、多轮稳定性、准入与剔除判据、可修性映射 |
+| 底座 | `selftest.py` | 离线契约回归自检（无需手机端在线） |
+| 阶段 0 | `collect_sources.py` | 书源收集：实时枚举或指定 JSON 文件，可按分组过滤 |
+| 阶段 0 | `source_classify.py` | 离线准入分类筛查：规则完整性、指纹判重、非文本主键与失效标记过滤 |
+| 阶段 0 | `web_consistency.py` | Web 全量一致性核验、实时源快照与 URL 边界报告 |
+| 阶段 1 至 3 | `detect.py` | 全量发现解析检测 |
+| 阶段 2 | `retry_focused.py` | 聚焦多入口复测，按站点侧不可修根因跳过 |
+| 阶段 3 | `probe_dom.py` | DOM 逆向探测与候选发现规则自动派生 |
+| 阶段 3 | `refine.py` | 逐候选真机实测择优，失败回滚 |
+| 阶段 4 至 5 | `apply_to_file.py` | 规则与入口写回权威文件并自动备份 |
+| 阶段 5 | `sync_via_web.py` | Web 保态批量同步，仅技术字段，写回后读回核验用户态不变 |
+| 阶段 5 | `analyze_coverage.py` | 逐源精确覆盖矩阵与待追加清单 |
+| 阶段 5 | `append_verified.py` | 经验证源追加容器，不清空、幂等、严格模式 |
+| 阶段 6 | `verify_dual.py` | 三层终检，输出单一权威结论 |
+| 阶段 6+ | `url_connectivity.py` | HTTP 连通性并发探测，产出剔除侧交叉证据 |
+| 阶段 6+ | `prune_dead_containers.py` | 既有容器复测与失效剔除，保护集优先 |
+| 阶段 6++ | `diagnose_containers.py` | 容器失效五层只读诊断与多轮稳定性判定 |
+| 阶段 6++ | `repair_containers.py` | 按诊断结论执行修复或剔除闭环 |
+| 阶段 6+++ | `align_file_from_web.py` | 按手机端实时态对齐权威文件，二次抓取确认后按原范围对齐 |
+| 兼容路径 | `retry_entries.py`、`sync_to_app.py`、`rebuild_containers.py`、`append_containers.py`、`verify.py`、`batch_check_source.py` | Web 服务不可用或需要清空重建时的替代路径；参数以 `--help` 为准 |
+
+## 7. 配置与跨机兼容
+
+1. 端点与凭据来源优先级：**命令行参数 > 环境变量 > 配置文件 > 内置默认值**。
+2. 环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`（直供端点与凭据）、`LEGADO_MCP_CONFIG`（桥接配置文件路径）、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`。
+3. 配置文件：复制 `config.example.json` 为 `config.json` 后按本机填写；留空项走环境变量或自动探测。
+4. 脚本只依赖标准库，解释器由本机自行管理；文档中的命令统一写作 `python <脚本名>.py`。
+5. 中间产物统一写入工作目录下的 `_work/`，可随时清理后重跑；长任务带检查点与超时上限。
+
+## 8. 红线与人工确认点
+
+1. **来源门**：书源来源未由用户指定时必须先询问，不自行假设；优先级为实时枚举高于用户 JSON 文件。
+2. **主键红线**：不擅自改 `bookSourceUrl` 主键；规则字段用覆盖写入即可，避免破坏容器引用。
+3. **保态红线**：Web 批量写回不保留用户态字段，必须以实时源对象为基底只覆盖技术字段，写回后读回核验用户态 6 字段不变。
+4. **截断红线**：容器列表响应被截断时，计数只取首行总数；可见条目数与总数不一致时禁止清空重建，禁止把解析失败当成空列表。
+5. **破坏性门**：清空重建、容器剔除、删除源类动作一律先出预览清单，经人工确认后再执行，并须显式开启破坏性开关。
+6. **剔除保守门**：实测通过与证据不足者一律保留；不把测不了写成源已死；剔除后须核对容器总数增量并重跑三层终检。
+7. **候选存在门**：规则精修必须先产出实测通过的候选，无候选时停止写回并标注站点侧不可修，禁止套用旧结果。
+8. **缓存时效门**：发生写回或外部变更后必须刷新实时快照，禁止用过期快照判定当前状态。
+9. **凭证红线**：凭据只从配置或环境变量读取，任何脚本、产物与报告不得出现明文凭据。
+10. **技术字段红线**：全程只处理 DOM 结构、URL 与规则字段，不摘录书名与正文。
+
+## 9. 最小可运行示例
+
+```bash
+cd scripts
+python selftest.py
+
+python collect_sources.py --source json --file "<权威书源.json>" --out ../_work/sources.json
+python web_consistency.py --file "<权威书源.json>" --out ../_work/web_sources.json --json-out ../_work/consistency.json
+python -u detect.py --in ../_work/sources.json --out ../_work/detect_result.json --timeout 40 --checkpoint-every 20 --max-seconds 3600
+python -u retry_focused.py --in ../_work/detect_result.json --sources ../_work/sources.json \
+    --out ../_work/retry_focused.json --max-entries 4 --timeout 25 --checkpoint-every 10 --max-seconds 3600
+python -u probe_dom.py --in ../_work/retry_focused.json --sources ../_work/sources.json \
+    --out ../_work/candidates.json --checkpoint-every 10 --max-seconds 3600
+python -u refine.py --in ../_work/candidates.json --sources ../_work/sources.json \
+    --out ../_work/refine_result.json --timeout 35 --checkpoint-every 10 --max-seconds 3600
+python apply_to_file.py --file "<权威书源.json>" --retry ../_work/retry_focused.json \
+    --refine ../_work/refine_result.json --backup --out "<权威书源.json>"
+python -u sync_via_web.py --file "<权威书源.json>" --dry-run \
+    --refine ../_work/refine_result.json --retry ../_work/retry_focused.json --out ../_work/sync_preview.json
+python -u verify_dual.py --file "<权威书源.json>" --detect ../_work/detect_result.json \
+    --retry ../_work/retry_focused.json --container-group "<目标容器分组名>" --content-check \
+    --out ../_work/verify_dual_result.json
+```

@@ -32,6 +32,7 @@
 | 16 | `task-methodology-consolidation` | 3.4.0 | 对当前对话会话做经验沉淀和方法论固化（踩坑/避坑/成败经验 → 开箱即用方法论） |
 | 17 | `wechat-article-to-ima` | 1.4.0 | 按关键词检索微信公众号文章、抓取正文、批量入库腾讯 ima 知识库指定子目录并复验完整性（含限流退避/断点续跑/任务卡轮转） |
 | 18 | `legado-source-doctor` | — | 阅读（Legado）书源批量体检与自动精修：预筛、五链路实测、规则自动精修、真机复验与保态回写 |
+| 19 | `legado-explore-fixer` | — | 阅读（Legado）发现分类规则、URL 边界与发现容器专项检测修复技能 |
 
 > 注：
 > - 已退役/移除，不再纳入说明：`anysearch-skill`（2026-07-23 清理其独立目录，CLI 现位于 `web-search/anysearch-skill/scripts/anysearch_cli.py`）、`github-repo-sync`（2026-07-24 退役，能力并入 `github-personal-manager`）。
