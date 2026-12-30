@@ -322,6 +322,44 @@ console.log('\n=== ④ 缺陷 B：check-deps ima 凭证就绪探针（离线、�
 }
 
 // ════════════════════════════════════════════════════════════════
+console.log('\n=== ⑤ 续跑守护加固：E3 三键全判据 + chromeDevtools.installed 与 local-config 解耦 ===');
+{
+  const ck = (name, content) => {
+    const f = path.join(TMPDIR, 'ck_' + name + '.txt');
+    fs.writeFileSync(f, content, 'utf8');
+    return f;
+  };
+  const depsCookie = (file) => {
+    const r = runNode(CHECK_DEPS_JS, ['--json', '--cookie-file', file]);
+    let j = null; try { j = JSON.parse(r.out); } catch (_) { /* ignore */ }
+    return j && j.cookie;
+  };
+  check('SNUID + SUID + SUV → cookie.ok=true', depsCookie(ck('full', 'SNUID=aaa; SUID=bbb; SUV=ccc')).ok === true);
+  const alias = depsCookie(ck('alias', 'SNUID=aaa; cuid=bbb; SUV=ccc'));
+  check('★ 别名形态 SNUID + cuid + SUV → cookie.ok=true', alias.ok === true && alias.cuid === true, JSON.stringify(alias));
+  const noSnuid = depsCookie(ck('no_snuid', 'SUID=bbb; SUV=ccc'));
+  check('★ 缺 SNUID → cookie.ok=false（原假绿缺陷回归）', noSnuid.ok === false && /SNUID/.test(noSnuid.warn), JSON.stringify(noSnuid));
+  const noSuv = depsCookie(ck('no_suv', 'SNUID=aaa; cuid=bbb'));
+  check('缺 SUV → cookie.ok=false 且告警点名 SUV', noSuv.ok === false && /SUV/.test(noSuv.warn), JSON.stringify(noSuv));
+  const noSuid = depsCookie(ck('no_suid', 'SNUID=aaa; SUV=ccc'));
+  check('★ 缺 SUID 且无 cuid → cookie.ok=false（原假绿缺陷回归）', noSuid.ok === false && /SUID/.test(noSuid.warn), JSON.stringify(noSuid));
+  const empty = depsCookie(ck('empty', ''));
+  check('0 字节 Cookie 仍区分空文件根因（非三键缺失）', empty.empty === true && empty.ok === false, JSON.stringify(empty));
+
+  // 有 start.cjs、刻意不创建 local-config.json：installed 须为 true
+  const skills = path.join(TMPDIR, 'skills_noconfig');
+  const startCjs = path.join(skills, 'chrome-devtools', 'localization', 'start.cjs');
+  fs.mkdirSync(path.dirname(startCjs), { recursive: true });
+  fs.writeFileSync(startCjs, '// stub\n', 'utf8');
+  const rc = runNode(CHECK_DEPS_JS, ['--json', '--skills-dir', skills],
+    Object.assign({}, process.env, { WORKBUDDY_SKILLS_DIR: skills }));
+  let jc = null; try { jc = JSON.parse(rc.out); } catch (_) { /* ignore */ }
+  check('★ 有 start.cjs、无 local-config.json → chromeDevtools.installed=true',
+    !!(jc && jc.soft && jc.soft.chromeDevtools && jc.soft.chromeDevtools.installed === true),
+    JSON.stringify(jc && jc.soft && jc.soft.chromeDevtools));
+}
+
+// ════════════════════════════════════════════════════════════════
 console.log('\n=== 汇总 ===');
 console.log(`通过 ${pass} / 失败 ${fail}`);
 if (fail) {

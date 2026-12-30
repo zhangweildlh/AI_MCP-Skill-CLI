@@ -498,6 +498,22 @@ check('★ pipeline.js 源码含 mark-handback-consumed（handback 消费标记�
 // 不新增测试入口（§9.4 复用优先），故 test_manifest.py 清单的 kind / risk / cmd 均无需变更。
 require('./level3_unified_cases.js')(check, { P, PIPE_SRC, SKILL_DIR, fs, os, path, spawnSync });
 
+// ⑭ 续跑守护口径一致性（静态契约）：复用本已登记入口的 check()（§9.4 复用优先）
+{
+  const md = fs.readFileSync(path.join(SKILL_DIR, 'SKILL.md'), 'utf8');
+  check('★ 无「免 Cookie / 2 级兜底」旧混写', !/免 Cookie \/ 2 级兜底/.test(md));
+  check('E3 写明 SNUID + (SUID|cuid) + SUV', /SNUID \+ \(SUID\|cuid\) \+ SUV/.test(md));
+  check('update-card 登记 --folder-id', /--folder-id F/.test(md));
+  check('含「冷却与全局熔断短路」章节', /冷却与全局熔断短路/.test(md));
+  check('含「关键词覆盖唯一机读判据」章节', /关键词覆盖唯一机读判据/.test(md));
+  check('收尾白名单单一事实源：步骤 12 指向「收尾清扫」章',
+    /执行「收尾清扫」：白名单、保留\/清除口径与安全步骤一律按本文件「收尾清扫」章执行/.test(md));
+  const sweepSection = md.slice(md.indexOf('## 收尾清扫'), md.indexOf('## 示例'));
+  check('「收尾清扫」章保留 pending_fetch 与检索结果 JSON',
+    sweepSection.includes('pending_fetch/') && sweepSection.includes('检索结果 JSON') && sweepSection.includes('failed_quarantine/'),
+    'sweepSection.length=' + sweepSection.length);
+}
+
 console.log('\n=== 汇总 ===');
 console.log(`通过 ${pass} / 失败 ${fail}`);
 if (fail) {

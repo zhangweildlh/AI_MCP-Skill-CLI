@@ -1,5 +1,10 @@
 ---
 
+## [2026-12-30]
+
+### Fixed
+- **dir/Workbuddy专属/wechat-article-to-ima：续跑守护契约加固与 Cookie 三键预检假绿修复**：基于 A 卡出口 IP 封锁与 A/B/C 三卡「`report closed=true` 但仍有 5/20/14 词未搜」实跑证据，定位并修复五项契约缺口——① `check-deps.js` E3 由两键松判改为与消费脚本一致的 `SNUID + (SUID|cuid) + SUV` 三键全判据，消除缺 `SNUID` 或缺 `SUID/cuid` 时的假绿；② `chromeDevtools.installed` 去除对运行期 `local-config.json` 的依赖，仅判委派目标 `start.cjs` 存在，避免清理后假阴性；③ `state.js update-card` 补接 `--folder-id` 回写实时解析所得目录标识，并以真值判断防止空串缺省值在常规更新时清空既有值；④ `diff-keywords --json` 增 `pendingDrift` 命名漂移告警（不改 `remaining=[]` 唯一机读判据）；⑤ `report --json` 增 `keywordCoverageNote` 提示。`SKILL.md` 同步精确口径，新增「冷却与全局熔断短路」「关键词覆盖唯一机读判据」两章，消除「免 Cookie / 2 级兜底」与可选依赖旧表述冲突，步骤 12 清扫白名单收敛为指向「收尾清扫」单一权威定义。验证：23 项新回归用例按 §9.4 复用优先并入 3 个已登记测试文件，全量 12 套 JS 测试 514/514、引导词逆向门禁 19/19、部署一致性 10/10 全绿；§7.2 实测列由唯一生成器复采（**29 文件 / 536982 B / 7653 行 / 0 CR / 聚合 md5 `c84ab945…`**），合并后由 §7.7 唯一入口从 main blob 覆盖部署。
+
 ## [2026-12-29]
 
 ### Added

@@ -324,6 +324,43 @@ check('★ 缺陷 E：ingestStatus = pending（未真正入库）', ne && ne.ing
 check('★ 缺陷 E：gateResult = \'\'（非默认 pass，避免「未过闸却被标 pass」误导）', ne && ne.gateResult === '', JSON.stringify(ne));
 check('★ 缺陷 E：reason 记录原始抓取失败原因', ne && /js_content 为空/.test(ne.note || ''), JSON.stringify(ne));
 
+console.log('\n=== ⑪ 续跑守护加固：folder_id 回写 / pendingDrift / keywordCoverageNote ===');
+// 复用本已登记入口的 TMPDIR / state() / check()（§9.4 复用优先，不新增测试入口）
+{
+  writeProgress({ schema: '1.2', updatedAt: '', cards: { A: { name: '总包', folder_id: '', status: 'pending', searchedKeywords: [], pendingKeywords: [] } }, articles: [] });
+  let rg = state('update-card', ['--card', 'A', '--folder-id', 'folder_TEST_123']);
+  check('★ update-card --folder-id 写入 card.folder_id', rg.code === 0 && readProgress().cards.A.folder_id === 'folder_TEST_123', rg.err);
+  check('日志回显 folder_id 字段', /folder_id=folder_TEST_123/.test(rg.err), rg.err);
+  rg = state('update-card', ['--card', 'A', '--status', 'partial']);
+  check('★ 未传 --folder-id 时不清除已解析 folder_id（防空串缺省误清回归）',
+    rg.code === 0 && readProgress().cards.A.folder_id === 'folder_TEST_123', rg.err);
+
+  writeProgress({ schema: '1.2', updatedAt: '', cards: { C: {
+    name: '全域土地', folder_id: '', status: 'pending', searchedKeywords: ['工程总承包'], pendingKeywords: ['全域土地综合体整治'],
+  } }, articles: [] });
+  const kw = '工程总承包;全域土地综合整治;城市更新';
+  const rJson = state('diff-keywords', ['--card', 'C', '--keywords', kw, '--json']);
+  let jDiff = null; try { jDiff = JSON.parse(rJson.out); } catch (_) { /* ignore */ }
+  check('★ --json 输出 pendingDrift 且逐字命中漂移词',
+    !!(jDiff && Array.isArray(jDiff.pendingDrift) && jDiff.pendingDrift.length === 1 && jDiff.pendingDrift[0] === '全域土地综合体整治'), rJson.out);
+  check('★ --json remaining 仍为唯一机读差集（不受漂移影响）',
+    !!(jDiff && Array.isArray(jDiff.remaining) && jDiff.remaining.length === 2
+      && jDiff.remaining.includes('全域土地综合整治') && jDiff.remaining.includes('城市更新')), rJson.out);
+  check('stderr 输出漂移告警', /pendingKeywords|漂移/.test(rJson.err), rJson.err);
+  const rText = state('diff-keywords', ['--card', 'C', '--keywords', kw]);
+  check('文本模式 stdout 仍仅含差集（守住既有契约）',
+    rText.code === 0 && rText.out.split('\n').filter(Boolean).length === 2 && !/漂移/.test(rText.out), rText.out);
+
+  writeProgress({ schema: '1.2', updatedAt: '', cards: { A: {
+    name: '总包', folder_id: 'folder_TEST_123', status: 'pending', searchedKeywords: [], pendingKeywords: [],
+  } }, articles: [] });
+  const rRep = state('report', ['--json']);
+  let jRep = null; try { jRep = JSON.parse(rRep.out); } catch (_) { /* ignore */ }
+  check('★ report --json 含 keywordCoverageNote 且指向 remaining=[]',
+    !!(jRep && typeof jRep.keywordCoverageNote === 'string' && jRep.keywordCoverageNote.includes('remaining=[]')), rRep.out.slice(0, 400));
+  check('report 文本含关键词覆盖提示', /关键词覆盖/.test(rRep.out), rRep.out.slice(-400));
+}
+
 console.log('\n=== 汇总 ===');
 console.log(`通过 ${pass} / 失败 ${fail}`);
 if (fail) {
