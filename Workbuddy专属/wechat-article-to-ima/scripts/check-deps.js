@@ -69,10 +69,18 @@ function checkCookieCompleteness(cookieFile) {
         warn: 'Cookie 文件为空（0 字节）：尚未取得任何 Cookie，须经有头浏览器完整加载 www.sogou.com 主域后重新提取；这不是「三键缺失」' };
     }
     const has = (k) => new RegExp('(?:^|;)' + k + '=').test(txt);
-    const suv = has('SUV'), snuid = has('SNUID'), suid = has('SUID');
-    const ok = suv && (snuid || suid);
-    return { checked: true, ok, suv, snuid, suid,
-      warn: ok ? '' : ('Cookie 不完整' + (suv ? '' : '：缺 SUV（会话级访客标识，缺失将触发搜狗反爬熔断）') + (!snuid && !suid ? (suv ? '；缺 SNUID/SUID' : '；缺 SNUID/SUID') : '')) };
+    const suv = has('SUV'), snuid = has('SNUID'), suid = has('SUID'), cuid = has('cuid');
+    // 契约对齐加固：SKILL.md E3、check-deps 文本输出与 search_wechat.js:942-953 均要求
+    // SNUID + (SUID|cuid) + SUV 三键齐全；原实现 `suv && (snuid || suid)` 在「缺 SNUID」
+    // 或「缺 SUID/cuid」两种残缺情形下误判 ok=true（假绿），带残缺 Cookie 检索必然命中 ANTI_SPIDER。
+    const suidOk = suid || cuid; // SUID_ALIASES=['SUID','cuid']，与 get_sogou_cookie.js 一致
+    const ok = suv && snuid && suidOk;
+    const missing = [];
+    if (!suv) missing.push('SUV（会话级访客标识）');
+    if (!snuid) missing.push('SNUID');
+    if (!suidOk) missing.push('SUID（或别名 cuid）');
+    return { checked: true, ok, suv, snuid, suid, cuid,
+      warn: ok ? '' : ('Cookie 不完整：缺 ' + missing.join('、') + '；须经有头浏览器完整加载 www.sogou.com 主域与微信搜索页后重取') };
   } catch (e) {
     return { checked: true, ok: false, error: e.message };
   }
@@ -182,8 +190,10 @@ async function main() {
   const { checkBrowser } = require(RESOLVE_JS);
   let cdOk = null, cdPort = null, cdInstalled = false, cdReason = '';
   if (base) {
-    cdInstalled = relExists(base, 'chrome-devtools/localization/start.cjs', true)
-      && relExists(base, 'chrome-devtools/local-config.json', true);
+    // 文档与代码对齐加固：SKILL.md §前置声明与清单均规定「不读 local-config.json」，
+    // 原实现把运行期生成的 local-config.json 存在性作为 installed 条件，cleanup.cjs 清理后即假阴性；
+    // installed 只判委派目标脚本存在，端口连通性由下方 checkBrowser() 独立实时探活。
+    cdInstalled = relExists(base, 'chrome-devtools/localization/start.cjs', true);
     // 实时探活编排回传的端口（SOGOU_CDP_PORT；注意：缺省 9222 是 WorkBuddy 自身 Electron 端口，resolve_midlink.js / get_sogou_cookie.js
     // 按 UA 正则甄别并拒绝，真实调试浏览器须落 9223+）；不读陈旧 local-config.json。
     const chk = await checkBrowser();
@@ -276,7 +286,7 @@ async function main() {
     L.push('  ima_api.cjs      : ' + (result.resolved.imaApiCjs || '—'));
     L.push('  cdp_port         : ' + (result.resolved.cdpPort != null ? result.resolved.cdpPort : '—'));
     if (result.cookie && result.cookie.checked) {
-      L.push('  cookie 预检      : ' + (result.cookie.ok ? '✅ 关键标识齐全（SNUID/SUID + SUV）' : ('⚠️ ' + (result.cookie.warn || '不完整'))));
+      L.push('  cookie 预检      : ' + (result.cookie.ok ? '✅ 关键标识齐全（SNUID + SUID/cuid + SUV）' : ('⚠️ ' + (result.cookie.warn || '不完整'))));
     }
     if (result.headed.required) {
       L.push('');

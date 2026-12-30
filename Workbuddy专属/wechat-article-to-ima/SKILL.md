@@ -146,7 +146,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 > **硬依赖（缺失即阻断本轮，见「缺失处置」）**：第 1、2 项。
 > **第 3 级有头采集依赖（统一契约，缺失则正文采集不可执行）**：第 3 项 `chrome-devtools` 是 **Agent 编排层**唯一正文采集下游技能，**本技能代码不自动调用**；`--search` 对每篇候选落盘 `pending_fetch/<card>__<key>.md` 后，由 Agent 经读其 `SKILL.md` 在有头实例内取回正文。第 4 项 `web-search/firecrawl` 为**已移除的 2 级链路**，本技能不再探测、不再委派。下游技能缺失则相关篇目停留在 `pending_fetch` 待下一轮续跑守护。
 > **chrome-devtools 依赖口径（A/B 双路径，须分情况判定）**：`chrome-devtools` 不再一律按「可选依赖」处理——
-> - **A 主检索路径**：为可选降级项，缺失不阻断、运行时降级（走免 Cookie / 2 级兜底）；
+> - **A 主检索路径**：为可选降级项，缺失不阻断，检索可无 Cookie 降级运行，但无 Cookie / 残缺 Cookie 极易触发 `ANTI_SPIDER`（见 E3）；**严禁把「2 级兜底」当作降级路径——2 级已随统一第 3 级移除**；
 > - **B 有头兜底路径**：为**条件硬依赖**，须先经 `node scripts/check-deps.js --require-headed` 门控通过（确认有头浏览器可拉起、CDP 端口可达）方可进入 3 级正文抽取；门控不通过则禁止进入 3 级，相关篇目停留 `pending_fetch` 待下一轮。
 
 1. `wechat-article-search`：基址下 `wechat-article-search/` 目录存在且含 `SKILL.md`，并确认其 `scripts/` 子目录下存在 `search_wechat.js` 与 `get_sogou_cookie.js`（优先 `-c` 接口取 Cookie 与检索均依赖这两个脚本，缺失则检索 / 取 Cookie 将失败）。
@@ -163,23 +163,23 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 
 ### 前置：chrome-devtools 调试浏览器就绪（与 wechat-article-search 呼应）
 
-> 本技能的 Cookie 提取依赖 chrome-devtools 已就绪的调试浏览器（含站点登录态 / Cookie）。其**拉起、端口探查、端口探活、免 Cookie 降级等完整指令与流程由 `chrome-devtools` 技能 `SKILL.md` 规定并经 Agent 编排调用**，本技能不重复其细节、也**不自行读 `local-config.json` / 不自行拉起**（避免重复造轮子 + 陈旧配置误报）。本技能仅约定与 `chrome-devtools` 的**契约**：
+> 本技能的 Cookie 提取依赖 chrome-devtools 已就绪的调试浏览器（含站点登录态 / Cookie）。其**拉起、端口探查、端口探活等完整指令与流程由 `chrome-devtools` 技能 `SKILL.md` 规定并经 Agent 编排调用**，本技能不重复其细节、也**不自行读 `local-config.json` / 不自行拉起**（避免重复造轮子 + 陈旧配置误报）；A 主检索路径的「无 Cookie 降级」属 `wechat-article-search` 契约范畴，且不等同于已移除的 2 级兜底。本技能仅约定与 `chrome-devtools` 的**契约**：
 
 - **端口由 Agent 编排回传（务必显式注入，勿依赖缺省）**：调试浏览器端口探查与拉起经 Agent 编排调用 `chrome-devtools`（其 `start.cjs` 扫描 9222~9240 并回传真实端口，经 MCP 连接器拉起 360Chrome）。本技能仅按编排回传的 `SOGOU_CDP_PORT` 连接。**关键事实**：`9222` 是 WorkBuddy 自身 Electron 的调试端口（非本地调试浏览器），`resolve_midlink.js` 会主动拒绝 9222；真正的调试浏览器（360Chrome）通常落在 `9223` 或 9222~9240 区间内的其他高位端口。因此**必须显式 `export SOGOU_CDP_PORT=<编排回传的真实端口>`（例如 9223），切勿依赖缺省 9222**（否则会命中 WorkBuddy Electron 被拒绝，导致 Cookie / 直链解析全部失败）。`scripts/resolve_midlink.js --check` 仅做端口探活（探活对象须为编排回传的真实端口），**不得只读 `local-config.json` 的 `debugPort` 配置值即判定就绪**（配置值与实际监听可能不一致）。
-- 未就绪时记为告警 `browser_unavailable`，检索走免 Cookie 降级，并在四栏清单标注「第 3 级有头浏览器不可用」；具体拉起步骤见 `chrome-devtools` 技能 `SKILL.md`，由 Agent 编排执行。
+- 未就绪时记为告警 `browser_unavailable`，A 主检索路径可无 Cookie 降级但在四栏清单标注「第 3 级有头浏览器不可用」，且**禁止进入第 3 级正文抽取**（相关篇目停留 `pending_fetch` 待下一轮续跑）；具体拉起步骤见 `chrome-devtools` 技能 `SKILL.md`，由 Agent 编排执行。
 - Cookie 提取后置 `-c` 传给 `search_wechat.js`；两段式取法与 ANTI_SPIDER 即停试策略见「检索执行规则」。
-- **E3（Cookie 完整性预检，建议在每轮检索前执行）**：`get_sogou_cookie.js` 取到的 Cookie 必须含 `SUV`（搜狗会话级访客标识）；**缺 `SUV` 会立刻命中反爬、检索提前熔断（ANTI_SPIDER）**。请在提取后将 Cookie 暂存为文件，并先跑 `node scripts/check-deps.js --cookie-file <cookie文件>` 确认 `cookie.ok=true`（即 SNUID/SUID + SUV 齐全）；若 `ok=false` 须回到 `chrome-devtools` 让调试浏览器**完整加载搜狗页面并保有登录会话**后重新提取，切勿带残缺 Cookie 直接检索。该预检为附加式、非阻断，仅用于早于运行期暴露问题。
+- **E3（Cookie 完整性预检，建议在每轮检索前执行）**：`get_sogou_cookie.js` 取到的 Cookie 必须同时含 `SNUID`、`SUV`（搜狗会话级访客标识）与 `SUID`（或其在 `.sogou.com` 域的别名 `cuid`）；**三者任一缺失即属残缺 Cookie，检索必然命中反爬（ANTI_SPIDER）**。请在提取后将 Cookie 暂存为文件，并先跑 `node scripts/check-deps.js --cookie-file <cookie文件>` 确认 `cookie.ok=true`（判据与 `search_wechat.js` / `get_sogou_cookie.js` 完全一致：`SNUID + (SUID|cuid) + SUV`）；若 `ok=false` 须回到 `chrome-devtools` 让调试浏览器**先完整加载 `www.sogou.com` 主域、再访问微信搜索页**后重新提取，切勿带残缺 Cookie 直接检索。该预检为附加式、非阻断，仅用于早于运行期暴露问题。**注意**：`cookie.ok=true` 仅证明键名齐全，不证明服务端会话仍有效；携完整三键 Cookie 仍命中 `ANTI_SPIDER` 时，须以浏览器直访 `weixin.sogou.com/weixin` 结果页的渲染结果交叉印证，二者同时失败方可判出口 IP / 会话维封锁并停止硬试（见「断点续跑与续跑守护」）。
 - **E2（调试浏览器跨轮次死亡，韧性提示）**：调试浏览器进程可能因资源回收 / 崩溃在轮次间死亡；`check-deps.js` 的 `cdpReachable` 会实时探活捕获「端口不可达」。建议**每轮检索前重跑 `node scripts/check-deps.js`** 先确认 `cdpReachable=true`，不可达则先经 Agent 编排调用 `chrome-devtools` 重新拉起调试浏览器并回传 `SOGOU_CDP_PORT` 再继续；浏览器不可用时应按前述「免 Cookie 降级」处理，切勿带无效端口强行解析。
 
 ### 缺失处置
 
-8. 第 1、2 项（硬依赖）缺失时，**先用第 3 条回退基址对缺失项重探一次**，确属缺失则立即停止后续全部操作，输出缺失项清单（须附实际探测到的基址路径，便于核对是否命中虚拟化 HOME），并询问用户是否授权立即安装。未获得明确授权前，禁止自行安装，也禁止继续本轮执行。第 3、4 项（可选依赖）缺失时不阻断，仅记录告警并说明 3 级抓取兜底不可用、已降级运行。
+8. 第 1、2 项（硬依赖）缺失时，**先用第 3 条回退基址对缺失项重探一次**，确属缺失则立即停止后续全部操作，输出缺失项清单（须附实际探测到的基址路径，便于核对是否命中虚拟化 HOME），并询问用户是否授权立即安装。未获得明确授权前，禁止自行安装，也禁止继续本轮执行。第 3 项缺失时不阻断 A 主检索路径，但**禁止进入第 3 级正文抽取**，相关篇目停留 `pending_fetch` 待下一轮续跑守护；第 4 项已移除，不再探测、不再降级。
 
 > **代码级强制入口**：上述依赖判定已由 `scripts/check-deps.js` 固化为确定性核查（复用 `resolve_midlink.js` 的 CDP 端口探活与 `state.js` 的 `locateImaApi`），本技能执行检索 / 入库前应先运行 `node scripts/check-deps.js`；硬依赖缺失其退出码为 1，软依赖缺失仅告警并附文档回退。切勿只依赖本散文逐条人工核对。
 
 ## 工作流
 
-1. 执行「前置依赖检查」（`node scripts/check-deps.js`）：第 1、2 项（硬依赖）齐全方可继续，否则终止本轮；第 3、4 项（可选）缺失仅告警并降级运行。
+1. 执行「前置依赖检查」（`node scripts/check-deps.js`）：第 1、2 项（硬依赖）齐全方可继续，否则终止本轮；第 3 项按「条件硬依赖」门控（仅约束第 3 级正文抽取，不阻断 A 主检索路径），第 4 项已移除、不再探测。
 2. 读取 `[workspace]` 根目录下的每卡进度文件 `_progress_<card>.json`（A/B/C 各一份）。文件不存在时按「进度文件模板」创建；文件损坏或字段缺失时，按模板重建并将该任务卡的上次运行日期置空、轮转序号置 0。
    2.1 读取项目级记忆文件：检查 `[workspace]/.workbuddy/memory/` 目录，读取其中最新的记忆文件（按文件名时间排序取最新者；若目录不存在或为空，则跳过本次校验，不视为异常）。对读取到的记忆文件执行以下校验：
    - 检查上次运行的任务卡与本次是否一致，若一致则核对上次运行的入库数量与本次是否可衔接（避免同一轮重复入库）；
@@ -226,14 +226,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
       * 本轮结束时的进度文件关键字段；
       * 任何路径核验异常或依赖缺失情况；
       * 生成时间戳（ISO 8601 格式）。
-12. 执行「收尾清扫」：
-    - 遍历 `[workspace]` 根目录下的所有条目；
-    - 保留以下两项：
-      a. `_progress_*.json` 文件（每卡一份）；
-      b. `.workbuddy/` 目录及其内部全部内容（隐藏工作区元数据目录）；
-    - 删除所有其他文件和目录，但**严禁删除尚未成功入库的本地 `.md` 文章副本**：此类文件须移动到 `[workspace]/failed_quarantine/` 子目录保留（供人工补做或下一轮续跑）；可安全删除的仅限检索结果中间文件（如 `[关键词].json`）、临时日志与其它过程文件；
-    - 删除操作必须为彻底删除（不进入回收站），但出于安全考虑，先移动到临时 quarantine 目录再删除，确认无误后清空 quarantine；
-    - 清扫完成后输出保留文件清单（含 `_progress_*.json`、`.workbuddy/` 目录，以及 `failed_quarantine/`（若存在））。
+12. 执行「收尾清扫」：白名单、保留/清除口径与安全步骤一律按本文件「收尾清扫」章执行（该章为单一权威定义，此处不复述；特别注意 `pending_fetch/` 与检索结果 JSON 须续跑保留，不得按旧口径删除）。
 13. 按「任务卡轮转规则」更新该卡的上次运行日期、下次到期日与轮转序号。**该步骤的写入必须经 `scripts/state.js update-card` 执行**（F9 唯一入口），示例：
     ```bash
     node scripts/state.js --progress "[workspace]/_progress_A.json" update-card --card A \
@@ -279,7 +272,21 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 2. `state.js diff-keywords --card <卡> --keywords "<该卡全量关键词（取自任务卡配置表）>"` 取**尚未搜索**的差集，只搜剩余词（已搜词跳过，避免重触发限流）；
 3. 对每个新检索结果 JSON 跑 `pipeline.js --search "<x.json>"`；
 4. 跑 `pipeline.js --ingest-quarantine --card <卡> --kb-id <kb> --folder-id <folder>`：**消费 `failed_quarantine/` 下未入库的 `.md`，直接补入库而非重搜**（闸门未过的质量失败篇目会被自动跳过，仅重入「闸门通过但入库阶段失败」的篇目）；
-5. 全部完成后按「任务卡轮转规则」用 `state.js update-card` 收尾（成功则 `status=completed`；仍有剩余则维持 `partial`）。
+5. 全部完成后按「任务卡轮转规则」用 `state.js update-card` 收尾（成功则 `status=completed`；仍有剩余则维持 `partial`；若本轮经 `resolve-folder` 实时解析过 `[FID]`，同步以 `--folder-id` 回写进度卡）。
+
+### 冷却与全局熔断短路（多卡共用出口 IP / 会话）
+
+1. 续跑前先核 `nextRetryAt` 与 `failureClass`：`nextRetryAt` 未到时维持原状态、不发起检索；`failureClass=permanent` 停止续跑并提示人工处理凭据。
+2. 任一卡触发 F4a（连续 ≥2 词 `ANTI_SPIDER`）或本卡 `status=antispider_partial` 且出口仍被风控时，**同一守护轮次内后续卡仅做只读核查**（`resolve-folder` / `diff-keywords` / `report` / 残留扫描），**不发起检索**——三卡共用同一出口 IP 与会话，继续硬搜会连续撞反爬，违反 IP 维封锁跳过纪律。
+3. 出口是否已解除风控，须按「零人工取证决策链」判定，不得凭冷却时间到期直接假定恢复：
+   - ① 经 `chrome-devtools` 拉起真实有头实例并 `export SOGOU_CDP_PORT=<回传端口>`，显式注入后复跑 `check-deps.js` 与 `resolve_midlink.js --check`；
+   - ② 按 `wechat-article-search` 工序访问 `www.sogou.com` 主域 → 微信搜索页，取完整三键 Cookie 并跑 `check-deps.js --cookie-file` 确认 `cookie.ok=true`；
+   - ③ 仅对首个差集词做一次探测检索；若携完整 Cookie 仍退出码 1 + `ANTI_SPIDER`，且有头浏览器直访 `weixin.sogou.com/weixin` 结果页为空文档，即判**出口 IP / 会话维封锁仍生效**，立即停止本轮检索、不启用有头兜底、不累加 `searchedKeywords`，维持 `antispider_partial` 并写 `nextRetryAt` 与 `note`，交下一轮冷却或人工更换出口 IP。
+4. `pendingKeywords` 中所有词的写法一律以「任务卡配置表」为准；`diff-keywords --json` 的 `pendingDrift` 非空即提示命名漂移，须先按配置表修正再续跑。
+
+### 关键词覆盖唯一机读判据
+
+`status=completed` 仅当下列**全部**满足时方可写入：① `diff-keywords --card <卡> --keywords "<该卡全量关键词（主+变体，取自任务卡配置表）>"` 的 `remaining=[]`；② `report --json` 的 `closed=true` 且「移交Agent编排 = 0」、无幽灵记录；③ `pending_fetch/` 本卡 `<卡>__` 前缀 stub 残留为 0；④ `failed_quarantine/` 本卡 `<卡>__` 前缀残留清零（仅 `failureClass=permanent` 交人工）；⑤ `--verify-batch` 给出的 `batchDone=true` 与 `provenanceValid=true`（无批次清单时不得把 `null` 当 `true`）。**`report` 的「闭环判定 : ✅」与 `closed=true` 仅覆盖四栏、目录残留与批次清单，不代表关键词已覆盖**；三卡全部满足才算守护闭环，任一卡处于 F4a 熔断时守护整体以 `antispider_partial` 披露，禁止写 `status=completed`。
 
 > 失败原因分类可用 `state.js classify-failure --reason "..."` 离线判定 `transient` / `permanent`，供调度方统一决策。
 
@@ -529,7 +536,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 - `mark-handback-consumed --card C --title T --media-id M [--stub-key K] [--batch-id B] [--level L]`：handback 消费成功时把 `fetchStatus='needs-fetch'` 迁移为 `ok`、`ingestStatus` 迁移为 `ingested`（F-02；`report` 第 5 栏「移交Agent编排」归零的唯一路径，否则闭环不可达）；
 - `set-attempts --card C --n N` / `reset-attempts --card C`：设置 / 重置已尝试次数；
 - `reset-card --card C`：清空该卡全部文章记录与卡级累积态（**重跑前重置**，强制全量重搜、解除旧 `failureClass` 锁定；仅清本卡、不动他卡）；**续跑请勿调用本命令**——续跑应保留 `searchedKeywords` 并用 `diff-keywords` 仅搜剩余词，调用本命令会清空已搜词导致全量重搜、重触发限流；
-- `update-card --card C [--last-run R] [--next-due D] [--rotate-index I] [--status S] [--next-retry-at T] [--note N] [--pending-keywords K] [--searched-keywords K] [--clear-searched] [--failure-class C]`：更新卡级字段（**步骤 13 轮转规则所需**，缺此命令则 F9 与步骤 13 自相矛盾——卡级字段无法经唯一入口写入）；`--searched-keywords` 为**累积并集**写入已搜词（重复自动去重，支撑定向续跑只搜剩余词）、`--clear-searched` 清空已搜词集合、`--failure-class` 写 `transient` / `permanent` / 空串（清除）；
+- `update-card --card C [--folder-id F] [--last-run R] [--next-due D] [--rotate-index I] [--status S] [--next-retry-at T] [--note N] [--pending-keywords K] [--searched-keywords K] [--clear-searched] [--failure-class C]`：更新卡级字段（**步骤 13 轮转规则所需**，缺此命令则 F9 与步骤 13 自相矛盾——卡级字段无法经唯一入口写入）；`--folder-id F` 回写本轮 `resolve-folder` 实时解析所得标识（**不得硬编码**，仅回填已解析值，供后续 `report` / `mark-ingested` 从进度卡推导）；`--searched-keywords` 为**累积并集**写入已搜词（重复自动去重，支撑定向续跑只搜剩余词）、`--clear-searched` 清空已搜词集合、`--failure-class` 写 `transient` / `permanent` / 空串（清除）；
 - `report`：输出增强四栏清单（应入库 / 实入库 / 被过滤 / 失败），被过滤/失败栏含逐条原因，实入库栏含 KB 复核确认数与目标子目录，应入未入含根因拆解，幽灵记录显式标注。支持 `--kb-id <kb> --folder-id <folder>`（KB 复核模式）、`--kb-snapshot <json>`（离线/审计快照）、`--card <卡>`（限定单卡）、`--json`（机器可读）。
 - `diff-keywords --card C --keywords "K1;K2;K3"`：给定该卡**全量关键词**（取自「任务卡配置表」），输出**尚未搜索**的差集（续跑时只搜剩余词，避免重触发限流）；支持 `--json`。
 - `classify-failure --reason "R"`：依据失败原因判定 `transient`（限流/网络，可重试）或 `permanent`（凭据失效，交人工），返回类别字符串；调度方据其决定是否续跑。
@@ -550,7 +557,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 
 | 脚本 | 职责 | 关键约束 |
 | --- | --- | --- |
-| `scripts/state.js` | `_progress_<card>.json` 唯一读写入口（F9） | 导出 `dedupKey()` / `TITLE_CAP` / `locateImaApi()` / `classifyReport()` / `classifyFailure()`，供流水线复用；`report` 子命令产出增强四栏清单（KB 复核 + 幽灵记录标注 + 逐条原因）；`diff-keywords` 输出未搜词差集、`classify-failure` 判定 transient/permanent；**`resolve-folder` 子命令按 ima 实际子目录名实时解析真实 `folder_id`（禁止硬编码）**；**不得**由其他脚本另写一份去重键或路径解析 |
+| `scripts/state.js` | `_progress_<card>.json` 唯一读写入口（F9） | 导出 `dedupKey()` / `TITLE_CAP` / `locateImaApi()` / `classifyReport()` / `classifyFailure()`，供流水线复用；`report` 子命令产出增强四栏清单（KB 复核 + 幽灵记录标注 + 逐条原因）；`diff-keywords` 输出未搜词差集并提示 `pendingDrift` 命名漂移、`classify-failure` 判定 transient/permanent；`update-card --folder-id` 回写实时解析所得 `folder_id`；`report` 输出 `keywordCoverageNote` 提示（closed=true 不代表关键词覆盖）；**`resolve-folder` 子命令按 ima 实际子目录名实时解析真实 `folder_id`（禁止硬编码）**；**不得**由其他脚本另写一份去重键或路径解析 |
 | `scripts/check-deps.js` | 前置依赖**代码级**核查器（硬依赖阻断、软依赖告警） | chrome-devtools 的「端口探查 / 浏览器拉起」经 Agent 编排委派，本检查器只判定「委派目标存在 + CDP 端口可达」（**不读 local-config.json**）；**已移除的 2 级 firecrawl / FIRECRAWL_API_KEY 探测已随统一第 3 级删除**；解析并输出 `search_script_dir` / `ima_api` 路径 / `cdp_port` |
 | `scripts/resolve_midlink.js` | 中转链接 → 真实直链（0 级，仅解析直链、不抓正文） | 走 Chrome DevTools HTTP 端点，**不依赖 MCP、不依赖 WebSocket**；端口仅取编排回传的 `SOGOU_CDP_PORT`（**必须显式设置；缺省 9222 即 WorkBuddy 自身 Electron，会被拒绝**；真正调试浏览器通常落 `9223` 或 9222~9240 区间其他高位端口），**不读 local-config.json、不自行扫描/拉起**；`--check` 为端口探活 |
 | `scripts/level3_cdp_fetch.js` | 第 3 级有头 CDP 取回器（`--direct` / `--close-tabs`） | 优先用 stub 的 `mp.weixin.qq.com` 直链，无候选时显式 fallback 告警；写 provenance HTML 注释 + 可见 `采集证据：` 行；成功即移出 `_l3_retry_<CARD>.json`；保留真实 mp 标签页供 `--verify-batch` 独立取证 |

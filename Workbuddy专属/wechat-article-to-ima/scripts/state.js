@@ -580,6 +580,12 @@ function cmdUpdateCard(opt, data) {
   if (!opt.card) fail('update-card 需要 --card。');
   const card = ensureCard(data, opt.card);
   if (opt.name) card.name = opt.name; // D2 修复：支持显式回填/修正展示名
+  // 续跑守护加固：parseArgs 早已接收 --folder-id，但本命令原漏接线，致 resolve-folder 解析出的
+  // folder_id 无法回写进度卡（A 卡实测 folder_id 长期为空，report / mark-ingested 每次都须显式重传）。
+  // 此处补写并保留「不硬编码、每次由 resolve-folder 实时解析后经本入口回写」的约束。
+  // 注意 parseArgs 将 folderId 缺省初始化为空串（非 undefined），故必须判真值，否则普通 update-card
+  // 会误清空已解析的 folder_id；本入口只接受非空解析值，不提供清空 folder_id 的语义。
+  if (opt.folderId) card.folder_id = opt.folderId;
   if (opt.lastRun !== undefined) card.lastRun = opt.lastRun;
   if (opt.nextDue !== undefined) card.nextDue = opt.nextDue;
   if (opt.rotateIndex !== undefined) card.rotateIndex = opt.rotateIndex;
@@ -617,7 +623,7 @@ function cmdUpdateCard(opt, data) {
     card.failureClass = fc;
   }
   saveProgress(opt.progress, data);
-  console.error(`✅ 已更新 card=${opt.card} 字段（lastRun=${card.lastRun} nextDue=${card.nextDue} rotateIndex=${card.rotateIndex} status=${card.status} nextRetryAt=${card.nextRetryAt} failureClass=${card.failureClass} searchedKeywords=${card.searchedKeywords.length}）`);
+  console.error(`✅ 已更新 card=${opt.card} 字段（folder_id=${card.folder_id || '(空)'} lastRun=${card.lastRun} nextDue=${card.nextDue} rotateIndex=${card.rotateIndex} status=${card.status} nextRetryAt=${card.nextRetryAt} failureClass=${card.failureClass} searchedKeywords=${card.searchedKeywords.length}）`);
 }
 
 function parseMediaIdFromNote(note) {
@@ -806,6 +812,9 @@ function cmdReport(opt, data) {
   // 明确权威值来源，不改 null 本身。
   rep.provenanceSource = 'pipeline.js --verify-batch（独立 CDP 取证）';
   rep.provenanceValidNote = 'report 恒为 null，须另跑 --verify-batch 读权威值；禁止把 null 当作 true';
+  // 续跑守护加固：closed=true 仅覆盖四栏 / 目录残留 / 批次清单，不代表关键词已覆盖。
+  // 本轮实测 A/B/C 三卡 closed=true 但有 5/20/14 词未搜，故显式输出机读提示，防调度方误写 completed。
+  rep.keywordCoverageNote = 'report closed=true 不代表关键词已覆盖；关键词覆盖唯一机读判据为 diff-keywords --keywords "<该卡全量关键词>" 的 remaining=[]';
   // A1：EXIT 码区分闭环 / 未闭环，供自动化与续跑守护判定（此前只有文本提示）。
   // 注意：本行位于 cmdReport（非纯函数 classifyReport），不会污染直接调用 classifyReport 的测试进程。
   process.exitCode = rep.closed ? 0 : 1;
@@ -858,6 +867,7 @@ function cmdReport(opt, data) {
     ? `闭环判定 : ❌ 未闭环（${blockers.join('、')}）；四栏齐全≠闭环，禁止写 status=completed`
     : '闭环判定 : ✅ 四栏无待办、本卡目录残留为 0；仍须另核 --verify-batch 的 provenanceValid=true');
   L.push('提示：status=completed 须同时满足 batchDone=true、provenanceValid=true、needsFetch=0、无幽灵记录。');
+  L.push('提示：关键词覆盖另以 diff-keywords --keywords "<该卡全量关键词>" 的 remaining=[] 为唯一机读判据（closed=true 不代表已搜全）。');
   L.push('');
   if (rep.kbVerified) L.push('复核说明：实入库 ' + rep.confirmed + ' 篇均经 get_knowledge_list 复核 media_type===11 真实存在。');
   else L.push('⚠️ 离线模式：实入库为进度文件声称值，未经 KB 复核，幽灵记录检测不可用。请加 --kb-id/--folder-id（或 --kb-snapshot）复验。');
@@ -870,10 +880,21 @@ function cmdDiffKeywords(opt, data) {
   const card = ensureCard(data, opt.card);
   if (!opt.keywords) fail('diff-keywords 需要 --keywords "<逗号/分号分隔全量关键词>"。');
   const all = String(opt.keywords).split(/[,，;；]/).map((s) => s.trim()).filter(Boolean);
+  const allSet = new Set(all);
   const done = new Set(card.searchedKeywords || []);
   const remain = all.filter((k) => !done.has(k));
+  // 续跑守护加固：pendingKeywords 与 SKILL.md 配置表全量词表的命名漂移（如「全域土地综合体整治」vs
+  // 「全域土地综合整治」）原为静默——词永远搜不到，但 report closed=true 掩盖缺口。此处纯增量告警：
+  // 不改 remaining=[] 唯一机读判据，文本模式仅写 stderr 以守住既有 stdout 契约。
+  const pendingDrift = (card.pendingKeywords || []).filter((k) => !allSet.has(k));
+  if (pendingDrift.length) {
+    process.stderr.write(`⚠️ 本卡 pendingKeywords 存在 ${pendingDrift.length} 个不在配置表全量词表中的漂移词：${pendingDrift.join('、')}；请以 SKILL.md 任务卡配置表为准修正后再续跑。\n`);
+  }
   if (opt.json) {
-    process.stdout.write(JSON.stringify({ card: opt.card, total: all.length, searched: all.length - remain.length, remaining: remain }, null, 2) + '\n');
+    process.stdout.write(JSON.stringify({
+      card: opt.card, total: all.length, searched: all.length - remain.length,
+      remaining: remain, pendingDrift,
+    }, null, 2) + '\n');
     return;
   }
   process.stdout.write(remain.join('\n') + (remain.length ? '\n' : ''));
