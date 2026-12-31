@@ -44,7 +44,8 @@ def load_endpoint(cfg=None, group="legado"):
         env_url = os.environ.get("LEGADO_MCP_URL")
         env_token = os.environ.get("LEGADO_MCP_TOKEN")
         if env_url and not cfg:
-            return env_url, env_token
+            # 未设令牌时必须回退为空串：Authorization 头为 None 会在 urllib 填头部时抛 TypeError
+            return env_url, env_token or ""
         if not cfg or not os.path.isfile(cfg):
             raise RuntimeError(
                 "未找到 MCP 桥接配置：请设置环境变量 LEGADO_MCP_URL 与 LEGADO_MCP_TOKEN，"
