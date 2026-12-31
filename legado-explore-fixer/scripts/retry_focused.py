@@ -15,6 +15,7 @@
       --checkpoint-every 10 --max-seconds 3600
 """
 import argparse
+import re
 import time
 from collections import Counter
 
@@ -28,12 +29,17 @@ TITLE_HINTS_FIRST = ("分类", "排行", "全部", "列表", "最新", "书库",
 URL_HINTS_FIRST = ("list", "category", "fenlei", "sort", "rank", "class", "booklist", "top")
 URL_HINTS_LAST = ("/index", "/home", "/main")
 TITLE_HINTS_LAST = ("首页", "推荐")
+# 接口/静态资源类地址不像「可浏览的列表页」（吸收 iatneh _NON_PAGE_RE 思路）：
+# 探测价值低于 HTML 列表页，排序靠后，但保留可测（部分接口直接返回 JSON 书单）
+NON_PAGE_RE = re.compile(
+    r"\.(?:json|js|css|png|jpe?g|gif|svg|ico|xml|txt)(?:$|\?)|"
+    r"/api/|/ajax/|/proxy/", re.I)
 # 命中即终止该源后续入口（站点拒绝/人机校验/限流，继续撞击无收益）
 STOP_REASONS = ("RATE_LIMITED",)
 
 
 def rank_entry(c):
-    """入口排序键：真实分类页在前，首页/推荐在后；返回分值（越小越先试）。"""
+    """入口排序键：真实分类页在前，接口/静态资源与首页/推荐在后；返回分值（越小越先试）。"""
     title = str(c[0] or "") if len(c) > 0 else ""
     url = str(c[1] or "").lower() if len(c) > 1 else ""
     score = 0
@@ -45,6 +51,8 @@ def rank_entry(c):
         score -= 1
     if any(w in url for w in URL_HINTS_LAST):
         score += 1
+    if NON_PAGE_RE.search(url):
+        score += 3
     return score
 
 

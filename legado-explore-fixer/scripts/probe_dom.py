@@ -28,6 +28,7 @@ from mcp_client import MCP
 from common import (load_json, dump_json, base_parser, parse_kinds, kind_urls,
                     find_source, extract_eval_result, note, add_progress_args, Progress,
                     WAF_MARKERS)
+from rule_sim import preflight as sim_preflight
 
 BLOCK_TAGS = ("div", "ul", "ol", "table", "tbody", "tr", "li", "dl", "dd")
 BLOCK_CHILD_RULE = {"ul": "li", "ol": "li", "table": "tr", "tbody": "tr", "dl": "dd"}
@@ -243,6 +244,71 @@ def pick_kind_url(s, m, eval_timeout):
     return cands[0][1], [u for _, u in cands]
 
 
+_MOBILE_UA = ("Mozilla/5.0 (Linux; Android 12; M2102K1C) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+
+
+def _local_fetch_candidates(url, html_limit):
+    """本机直探降级：urllib GET（移动 UA、15s 超时、不走系统代理）→ 派生候选 + 预验。
+
+    仅在 App JS 环境抓取失败时触发；只产候选不产结论。失败返回 None。
+    """
+    import urllib.request
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(url, headers={"User-Agent": _MOBILE_UA})
+        with opener.open(req, timeout=15) as resp:
+            raw = resp.read(200000)
+        for enc in ("utf-8", "gbk"):
+            try:
+                html = raw.decode(enc)
+                break
+            except Exception:
+                html = raw.decode("utf-8", "replace")
+        html = html[:html_limit]
+        cands = derive_candidates(html)
+        if not cands:
+            return None
+        results = sim_preflight(html, cands)
+        kept = [c for c, d in results if d.get("keep") is True] or cands
+        return kept[:MAX_CANDIDATES]
+    except Exception:
+        return None
+
+
+def _apply_preflight(rec, html=None):
+    """候选本机预验（rule_sim）：keep=False 的候选不送真机。
+
+    JSON 响应先解析为载荷走 js 通道；HTML 走 DOM 通道。diag 写入
+    rec["preflight"]（与 candidates 等长对齐），rec["preflight_keep"] 为
+    keep=True 数。预验失败静默降级为全 None，不阻塞探测主流程——
+    离线预验只滤「确定差」候选，不产结论。
+    """
+    cands = rec.get("candidates") or []
+    rec["preflight"] = [{"keep": None, "reason": "no_preflight"} for _ in cands]
+    rec["preflight_keep"] = 0
+    if not cands or not html:
+        return
+    js = None
+    if (rec.get("body") or {}).get("body_type") == "JSON":
+        try:
+            js = json.loads(html)
+            html = ""
+        except Exception:
+            return
+    try:
+        results = sim_preflight(html, cands, js=js)
+    except Exception:
+        return
+    diag_all, keep = [], 0
+    for _, d in results:
+        diag_all.append(d)
+        if d.get("keep") is True:
+            keep += 1
+    rec["preflight"] = diag_all
+    rec["preflight_keep"] = keep
+
+
 def main():
     p = base_parser("阶段3.1：DOM 探测与候选规则自动生成")
     p.add_argument("--html-limit", type=int, default=90000)
@@ -279,10 +345,21 @@ def main():
         rr = m.call("eval_js", {"js": js, "url": r["url"], "timeoutSec": args.eval_timeout})
         text = rr.get("text", "")
         if "-- 结果 --" not in text:
-            rec["error"] = "FETCH_FAIL"
-            rec["body"] = classify_body(text)
+            # 本机直探降级（App JS 环境抓取失败时）：urllib GET + 移动 UA；
+            # 只产「候选」，不作任何结论——候选仍须真机 refine 实测。
+            local = _local_fetch_candidates(ku, args.html_limit)
+            if local is not None:
+                rec["candidates"] = local
+                rec["local_probe"] = True
+                rec["body"] = classify_body("JSON" if all(
+                    isinstance(c, dict) and "$" in str(c.get("bookList") or "")
+                    for c in local) and local else "HTML")
+            else:
+                rec["error"] = "FETCH_FAIL"
+                rec["body"] = classify_body(text)
             out.append(rec)
-            note(f"[{r['name'][:12]:12s}] FETCH_FAIL")
+            note(f"[{r['name'][:12]:12s}] FETCH_FAIL -> local_probe={local is not None} "
+                 f"cands={len(rec['candidates'])}")
             prog.tick(len(out))
             continue
         # 公共解析：不按'耗时'硬切，避免正文含该字样被截断
@@ -292,6 +369,7 @@ def main():
         rec["html_len"] = len(html)
         if body["body_type"] == "JSON":
             rec["candidates"] = derive_json_candidates(html)
+            _apply_preflight(rec, html=html)
             rec["error"] = "WAF_SUSPECTED" if body["waf"] else ""
             out.append(rec)
             prog.tick(len(out))
@@ -311,12 +389,14 @@ def main():
         if pos:
             rec["skeleton"] = strip_text_nodes(html[max(0, pos.start() - 300):pos.start() + 500])
         rec["candidates"] = derive_candidates(html)
+        _apply_preflight(rec, html=html)
         if body["waf"]:
             rec["error"] = "WAF_SUSPECTED"
         out.append(rec)
         prog.tick(len(out))
         note(f"[{r['name'][:12]:12s}] len={rec['html_len']} a={rec['a_count']} "
-             f"type={body['body_type']} waf={body['waf']} cands={len(rec['candidates'])}")
+             f"type={body['body_type']} waf={body['waf']} "
+             f"cands={len(rec['candidates'])} keep={rec.get('preflight_keep')}")
         time.sleep(args.pause)
 
     dump_json(out, args.out)

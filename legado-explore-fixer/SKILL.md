@@ -2,7 +2,7 @@
 name: legado-explore-fixer
 description: 阅读（Legado）书源「发现分类规则 + URL 边界 + 发现容器」专项检测修复技能：对一批书源执行发现链路静态校验、全量实测、多入口复测、DOM/JSON 逆向与真机精修、书源文件与手机端保态写回、发现容器准入剔除与分层诊断修复闭环，并给出三层终检与数量守恒报告。关键词：发现页、发现分类、发现容器、exploreUrl、ruleExplore、发现规则失效、分类入口、URL 边界、发现页无书、容器追加、容器剔除、发现规则修复。触发词：发现页、发现分类、发现容器、exploreUrl、ruleExplore、发现规则失效、分类入口、URL 边界、发现页无书、容器追加、容器剔除、发现规则修复。当用户说「修发现页」「发现页没书」「发现规则失效」「治理发现容器」时触发，或提交书源 JSON 要求体检发现链路时触发。适用于 Legado 发现链路与发现容器治理场景。不适用于搜索/详情/目录/正文链路修复、单站从零编写新书源、订阅源与朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
 ---
 
 # Legado 发现链路专项体检与容器治理（legado-explore-fixer）
@@ -106,17 +106,18 @@ metadata:
 |---|---|---|
 | 底座 | `mcp_client.py` | MCP 客户端：端点与凭据多来源解析、通道占用退避重试 |
 | 底座 | `web_client.py` | Web 客户端：全量与单源读取、批量写回、保态载荷构造与用户态核验 |
-| 底座 | `common.py` | 公共函数：分类入口三格式解析、URL 归一化、检测日志归一（含 UNJUDGED 分桶）、根因判定、容器列表截断安全计数、逐源精确覆盖矩阵、URL 边界统计、长任务进度与超时 |
+| 底座 | `common.py` | 公共函数：分类入口解析与降级（宽松 JSON / JS 静态 URL 提取 / URL 前缀拼接剥离）、URL 归一化（页码表达式按 page=1 求值）、检测日志归一（含 UNJUDGED 分桶）、根因判定、容器列表截断安全计数、逐源精确覆盖矩阵、URL 边界统计、长任务进度与超时 |
+| 底座 | `rule_sim.py` | 离线迷你规则引擎（纯标准库）：Legado 链式语法/CSS 子集/JsonPath 子集求值，候选规则本机预验（条目数/好链占比/书名像样度质量门）；只滤「确定差」候选，不产结论 |
 | 底座 | `container_rules.py` | 容器失效判据唯一事实源：五层失效码、HTTP 细分码、容器字段层缺陷、多轮稳定性、准入与剔除判据、可修性映射 |
-| 底座 | `selftest.py` | 离线契约回归自检（无需手机端在线，37 项） |
+| 底座 | `selftest.py` | 离线契约回归自检（无需手机端在线，45 项） |
 | 阶段 0 | `collect_sources.py` | 书源收集：实时枚举或指定 JSON 文件，可按分组过滤 |
 | 阶段 0 | `source_classify.py` | 离线准入分类筛查：explore（默认，发现链路口径）或 search（搜索链路旧口径）两种画像 |
 | 阶段 0 | `web_consistency.py` | Web 全量一致性核验、实时源快照与 URL 边界报告 |
 | 阶段 0- | `explore_lint.py` | 发现链路静态校验：exploreUrl 三格式逐项检查、ruleExplore 字段白名单与类型、`##` 正则段数、连接符空分支、前缀合法性、`{{}}` 配平、Rhino 不支持语法、`java.*` 白名单、浏览器 API 误用 |
 | 阶段 1 至 3 | `detect.py` | 全量发现解析检测：四桶状态（PASS / FAIL / NO_KIND_URL→NO_ENTRY / NO_RESULT·TOOL_ERROR→UNJUDGED）、根因归一、`--resume` 续跑 |
 | 阶段 2 | `retry_focused.py` | 聚焦多入口复测：通用启发式排序、按站点侧不可修根因跳过、限流即止、记录试探入口数 |
-| 阶段 3 | `probe_dom.py` | 逆向探测与候选派生：页面体检（拦截/字符集/错误页/正文类型）、HTML 结构候选（含 href 模式与 `@css:` 变体）、JSON/JSONP 的 `@json:` 候选 |
-| 阶段 3 | `refine.py` | 逐候选真机实测择优：`--min-books` 采用门、`--best-of` 择优、写入前后用户态核对、回滚读回核验、`--dry-run` 预览 |
+| 阶段 3 | `probe_dom.py` | 逆向探测与候选派生：页面体检（拦截/字符集/错误页/正文类型）、HTML 结构候选（含 href 模式与 `@css:` 变体）、JSON/JSONP 的 `@json:` 候选；候选经 `rule_sim` 本机预验（质量门过滤）；App 抓取失败时本机直探降级（只产候选） |
+| 阶段 3 | `refine.py` | 逐候选真机实测择优：预验排序（确定差候选剔除）、派生为空时注入 `ruleSearch` 同构候选、`--min-books` 采用门、`--best-of` 择优、写入前后用户态核对、回滚读回核验、`--dry-run` 预览 |
 | 阶段 4 至 5 | `apply_to_file.py` | 规则与入口写回权威文件：规则字段白名单、原子写、备份、变更与跳过台账、`--dry-run` |
 | 阶段 5 | `sync_via_web.py` | Web 保态批量同步，仅技术字段，写回后读回核验用户态不变 |
 | 阶段 5 | `analyze_coverage.py` | 逐源精确覆盖矩阵与待追加清单 |

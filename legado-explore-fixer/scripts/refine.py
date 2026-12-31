@@ -65,6 +65,55 @@ def _same_rule(a, b):
         json.dumps(b or {}, ensure_ascii=False, sort_keys=True)
 
 
+def _rank_by_preflight(uniq, rec):
+    """按探测期本机预验结果稳定重排：keep=True 在前、keep=None 次之、
+    keep=False（确定差，如 0 条目/好链占比过低）跳过；无预验信息保持原序。
+    """
+    diag = rec.get("preflight") or []
+    if not diag:
+        return uniq
+    # dedupe 可能合并/改序，按候选内容回查对应诊断
+    cand_diag = {}
+    cands_all = (rec.get("candidates") or [])
+    for i, d in enumerate(diag):
+        if i < len(cands_all):
+            key = json.dumps(cands_all[i], ensure_ascii=False, sort_keys=True)
+            cand_diag[key] = d
+    keep, unknown, drop = [], [], []
+    for c in uniq:
+        d = cand_diag.get(json.dumps(c, ensure_ascii=False, sort_keys=True))
+        if d is None or d.get("keep") is None:
+            unknown.append(c)
+        elif d.get("keep") is True:
+            keep.append(c)
+        else:
+            drop.append(c)
+    if drop:
+        note("   预验剔除 %d 个候选（0条目/质量门未过），保留 %d + 未判定 %d"
+             % (len(drop), len(keep), len(unknown)))
+    return keep + unknown
+
+
+def _search_rule_candidate(src):
+    """把 ruleSearch 转成发现页同构候选（发现页与搜索结果页常为同一套模板）。
+
+    吸收自 iatneh/legado-booksource-validator（MIT）supplement_one 的候选 1
+    策略；仅在自动派生候选为空时注入，且仍须过真机 --min-books 门槛。
+    """
+    rules = src.get("ruleSearch") or {}
+    if not isinstance(rules, dict):
+        return None
+    bl = str(rules.get("bookList") or "").strip()
+    name = str(rules.get("name") or "").strip()
+    book_url = str(rules.get("bookUrl") or "").strip()
+    if not (bl and name and book_url):
+        return None
+    rule = {"bookList": bl, "name": name, "bookUrl": book_url}
+    if str(rules.get("author") or "").strip():
+        rule["author"] = str(rules.get("author")).strip()
+    return rule
+
+
 def main():
     p = base_parser("阶段3.2：逐站精修实测与回滚")
     p.add_argument("--pause", type=float, default=0.2)
@@ -95,6 +144,12 @@ def main():
         test_url = rec.get("kind_url", "")
         orig = json.loads(json.dumps(s.get("ruleExplore") or {}))
         uniq = dedupe_candidates(rec)
+        uniq = _rank_by_preflight(uniq, rec)
+        if not uniq:
+            syn = _search_rule_candidate(s)
+            if syn:
+                uniq = [syn]
+                note("   同构候选：沿用 ruleSearch（发现页与搜索页常同构）")
         note("\n===== %s | candidates=%d | %s" % (name, len(uniq), test_url[:60]))
         base_row = {"name": name, "url": url, "test_url": test_url, "orig_rule": orig,
                     "chosen": None, "tried": [], "writes": 0, "state_checked": False,

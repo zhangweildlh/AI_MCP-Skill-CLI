@@ -19,10 +19,12 @@ import json
 import os
 import sys
 
-from common import (classify_detect_log, container_admission_verdict, container_count,
-                    container_coverage, container_prune_verdict, existing_container_recheck_plan,
-                    has_group, is_unfixable_reason, load_verdict_indexes, parse_container_rows,
-                    root_cause, status_bucket, summarize_detect, url_boundary_report,
+from common import (classify_detect_log, classify_explore, container_admission_verdict,
+                    container_count, container_coverage, container_prune_verdict,
+                    existing_container_recheck_plan, eval_page_expr, extract_js_urls,
+                    has_group, is_unfixable_reason, lenient_json, load_verdict_indexes,
+                    parse_container_rows, parse_kinds, resolve_url, root_cause,
+                    status_bucket, summarize_detect, url_boundary_report,
                     UNFIXABLE_CAUSES)
 from align_file_from_web import align_from_remote
 from apply_to_file import apply_changes, integrity, reorder_entry_ex, sanitize_rule
@@ -35,9 +37,13 @@ from explore_pipeline import ALL_STEPS, build_plan
 from explore_report import build_report, render_md
 from probe_dom import (classify_body, derive_candidates, derive_json_candidates,
                        href_pattern_candidates)
-from refine import dedupe_candidates, user_state_diff
+from refine import _rank_by_preflight, _search_rule_candidate, dedupe_candidates, user_state_diff
 from repair_containers import build_update_payload
 from retry_focused import order_entries, rank_entry
+from rule_sim import eval_rule as sim_eval_rule
+from rule_sim import parse_html as sim_parse_html
+from rule_sim import preflight as sim_preflight
+from rule_sim import rule_items as sim_rule_items
 from source_classify import screen
 from verify_dual import content_outcome, evaluate_verdict
 from web_client import (build_preserve_state_payload, check_user_state_preserved,
@@ -848,6 +854,132 @@ def test_source_classify_profiles():
     assert "INCOMPLETE_RULE" in se["reasons"]["http://s.com"]
 
 
+# ---------- 本轮吸收（v1.2.0）：宽松解析 / 静态URL提取 / 页码求值 / 离线预验 / 同构候选 ----------
+def test_lenient_json_and_classify():
+    raw = "[{title:'我要签到',url:'/qiandao'},{title:'分类',url:'/sort',}]"
+    assert classify_explore(raw) == "JSON_LENIENT"
+    arr = lenient_json(raw)
+    assert isinstance(arr, list) and len(arr) == 2, arr
+    assert arr[0]["url"] == "/qiandao" and arr[1]["title"] == "分类"
+    # parse_kinds 降级：严格失败走宽松（无需 mcp）
+    kinds, fmt = parse_kinds({"exploreUrl": raw})
+    assert fmt == "JSON_LENIENT" and len(kinds) == 2, (fmt, kinds)
+    # 完全不可解析仍回 TITLE_URL 文本行
+    assert classify_explore("[{broken") == "TITLE_URL"
+    assert lenient_json("not json at all") is None
+
+
+def test_extract_js_urls():
+    js = "var list=[{t:'分类',u:'https://a.com/sort?c=1'},{t:'首页',u:'https://a.com/'}];"
+    urls = extract_js_urls(js)
+    assert urls == ["https://a.com/sort?c=1", "https://a.com/"], urls
+    # parse_kinds JS 求值失败降级（mcp 报错时）
+    class _ErrMcp(object):
+        def call(self, name, args=None, retries=0, backoff=1.0):
+            return {"isError": True, "text": "EvaluatorException"}
+    kinds, fmt = parse_kinds({"exploreUrl": "@js:" + js}, mcp=_ErrMcp())
+    assert fmt == "JS_SCRIPT" and len(kinds) == 2, (fmt, kinds)
+    assert kinds[0]["url"] == "https://a.com/sort?c=1"
+
+
+def test_page_expr_and_template():
+    # 页码表达式：算术 / 三元 / 普通占位
+    assert resolve_url("https://a.com/l-{{page}}.html", "") == "https://a.com/l-1.html"
+    assert resolve_url("https://a.com/l-{{(page-1)*20}}.html", "") == "https://a.com/l-0.html"
+    assert resolve_url('https://a.com/x{{page-1==0?"":page}}', "") == "https://a.com/x"
+    assert resolve_url('https://a.com/x{{page-1==0?"0":page}}', "") == "https://a.com/x0"
+    # 不含 page 的模板原样保留
+    assert resolve_url("https://a.com/s?k={{key}}", "") == "https://a.com/s?k={{key}}"
+    # <a,b,c> Legado 语义：按 page 取第 1 项（首项可为空）
+    assert resolve_url("https://a.com/<,{{page}}>", "") == "https://a.com/"
+    assert resolve_url("https://a.com/<1,2,3>", "") == "https://a.com/1"
+    # 非法表达式回退 1
+    assert resolve_url("https://a.com/l-{{page**}}.html", "") == "https://a.com/l-1.html"
+
+
+def test_rule_sim_engine():
+    html = ('<div class="list"><div class="item"><a class="t" href="/book/1">书一</a>'
+            '<span class="author">作者甲</span></div>'
+            '<div class="item"><a class="t" href="/book/2">书二</a>'
+            '<span class="author">作者乙</span></div>'
+            '<div class="item"><a class="t" href="/book/3">书三</a></div></div>')
+    doc = sim_parse_html(html)
+    items = sim_rule_items("class.item", doc=doc)
+    assert len(items) == 3, len(items)
+    names = sim_eval_rule("class.t@text", doc=doc, item=items[0])
+    assert names == ["书一"], names
+    hrefs = sim_eval_rule("class.t@href", doc=doc, item=items[1])
+    assert hrefs == ["/book/2"], hrefs
+    # ## 替换与 $1 分组
+    v = sim_eval_rule("class.t@text##书(.)##第$1章", doc=doc, item=items[0])
+    assert v == ["第一章"], v
+    # JSON 通道
+    js = {"data": {"list": [{"title": "甲", "url": "/b/1"}, {"title": "乙", "url": "/b/2"}]}}
+    js_items = sim_rule_items("$.data.list[*]", js=js)
+    assert len(js_items) == 2, js_items
+    jv = sim_eval_rule("$.title", js=js, item=js_items[0])
+    assert jv == ["甲"], jv
+
+
+def test_rule_sim_preflight():
+    html = ('<ul class="books"><li><a href="/book/1">书一</a></li>'
+            '<li><a href="/book/2">书二</a></li><li><a href="/book/3">书三</a></li></ul>')
+    good = {"bookList": "class.books@tag.li", "name": "tag.a@text", "bookUrl": "tag.a@href"}
+    zero = {"bookList": "class.nothere", "name": "tag.a@text", "bookUrl": "tag.a@href"}
+    unknown = {"bookList": "@js:ComplexExpression", "name": "x", "bookUrl": "y"}
+    res = sim_preflight(html, [good, zero, unknown])
+    d = {id(c): r for c, r in res}
+    assert d[id(good)]["keep"] is True and d[id(good)]["items"] == 3
+    assert d[id(zero)]["keep"] is False and d[id(zero)]["reason"] == "zero_items"
+    assert d[id(unknown)]["keep"] is None  # 引擎不支持不误杀
+    # JSON 通道预验
+    res2 = sim_preflight("", [{"bookList": "$.list[*]", "name": "$.t", "bookUrl": "$.u"}],
+                         js={"list": [{"t": "甲", "u": "/b/1"}, {"t": "乙", "u": "/b/2"},
+                                      {"t": "丙", "u": "/b/3"}]})
+    assert res2[0][1]["keep"] is True, res2
+
+
+def test_refine_search_rule_candidate_and_preflight_rank():
+    src = {"ruleSearch": {"bookList": "class.item", "name": "class.t@text",
+                          "bookUrl": "class.t@href", "author": "class.au@text"}}
+    syn = _search_rule_candidate(src)
+    assert syn == {"bookList": "class.item", "name": "class.t@text",
+                   "bookUrl": "class.t@href", "author": "class.au@text"}
+    assert _search_rule_candidate({"ruleSearch": {"bookList": "", "name": "x", "bookUrl": "y"}}) is None
+    # 预验重排：keep=True 前置、keep=False 剔除
+    cands = [{"bookList": "class.bad", "name": "n", "bookUrl": "u"},
+             {"bookList": "class.ok", "name": "n", "bookUrl": "u"}]
+    rec = {"candidates": cands, "preflight": [{"keep": False, "reason": "zero_items"},
+                                              {"keep": True}]}
+    ranked = _rank_by_preflight(cands, rec)
+    assert ranked == [cands[1]], ranked
+    assert _rank_by_preflight(cands, {"candidates": cands}) == cands  # 无预验保持原序
+
+
+def test_lint_lenient_and_api_hint():
+    rep = lint_source({"bookSourceUrl": "https://a.com", "enabledExplore": True,
+                       "exploreUrl": "[{title:'分类',url:'/api/list?type=1',}]",
+                       "ruleExplore": {"bookList": "class.item", "name": "t", "bookUrl": "h"}})
+    types = {x["type"] for x in rep[0] + rep[1]}
+    assert "EXPLORE_URL_JSON_LENIENT" in types, types
+    assert "EXPLORE_KIND_API_HINT" in types, types
+    # 严格 JSON 不触发宽松告警
+    rep2 = lint_source({"bookSourceUrl": "https://a.com", "enabledExplore": True,
+                        "exploreUrl": '[{"title":"分类","url":"/sort"}]',
+                        "ruleExplore": {"bookList": "class.item", "name": "t", "bookUrl": "h"}})
+    t2 = {x["type"] for x in rep2[0] + rep2[1]}
+    assert "EXPLORE_URL_JSON_LENIENT" not in t2
+
+
+def test_rank_entry_non_page_downweight():
+    html_page = ("分类", "https://a.com/sort/1")
+    api_page = ("分类", "https://a.com/api/v2/list")
+    assert rank_entry(api_page) > rank_entry(html_page)
+    # 排序后接口地址靠后但不被剔除
+    ordered = order_entries([api_page, html_page], 4)
+    assert ordered[0] == html_page and len(ordered) == 2
+
+
 def main():
     p = argparse.ArgumentParser(description="离线回归自检（无需手机端在线）")
     p.add_argument("--cache-dir", default="_work", help="真实快照缓存目录")
@@ -889,6 +1021,14 @@ def main():
     case("编排：计划生成与写开关", test_pipeline_plan)
     case("容器诊断：未知书源态与分组失效码", test_container_unknown_state)
     case("分类画像：explore/search两种口径", test_source_classify_profiles)
+    case("宽松JSON解析与分类降级", test_lenient_json_and_classify)
+    case("JS静态URL提取降级", test_extract_js_urls)
+    case("页码表达式与模板语义", test_page_expr_and_template)
+    case("离线引擎：链式与JSON求值", test_rule_sim_engine)
+    case("离线预验：候选质量门", test_rule_sim_preflight)
+    case("精修：同构候选与预验重排", test_refine_search_rule_candidate_and_preflight_rank)
+    case("静态校验：宽松告警与接口提示", test_lint_lenient_and_api_hint)
+    case("复测：接口地址降权", test_rank_entry_non_page_downweight)
     for name, passed, err in CASES:
         print(("  PASS  " if passed else "  FAIL  ") + name + ((" | " + err) if err else ""))
     ok_n = sum(1 for _, passed, _ in CASES if passed)

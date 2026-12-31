@@ -10,6 +10,7 @@
 """
 import json
 from collections import Counter
+import ast
 import os
 import re
 import sys
@@ -104,6 +105,56 @@ class Progress:
 
 
 # ---------- exploreUrl 三格式解析 ----------
+def lenient_json(raw):
+    """宽松 JSON 解析：无引号 key 补引号、单引号字符串转双引号、尾逗号去除。
+
+    真机实证：现网大量 exploreUrl 呈 JSON 形态但非严格 JSON（JS 对象字面量、
+    单引号、尾逗号），严格 json.loads 失败后被当文本行拆出畸形 URL。本函数
+    提供降级通道：成功返回解析对象（list/dict），失败返回 None。宽松解析成功
+    属「源不规范」信号，由 lint 单独告警，不在解析层静默吞掉。
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    s = re.sub(r",\s*([\]}])", r"\1", s)
+    s = re.sub(r"([{,]\s*)([A-Za-z_][\w-]*)\s*:", r'\1"\2":', s)
+    s = re.sub(r"'([^']*)'", lambda m: '"' + m.group(1).replace('"', '\\"') + '"', s)
+    try:
+        return json.loads(s)
+    except Exception:
+        return None
+
+
+def extract_js_urls(js):
+    """从 JS 脚本文本提取内嵌的 http(s) URL（去重，剥尾随引号逗号）。
+
+    降级用途：@js:/<js> 形态 exploreUrl 在 App 端求值失败时，脚本里通常
+    仍内嵌了各分类的真实地址，静态提取出来作为候选入口实测。
+    """
+    out, seen = [], set()
+    for m in re.finditer(r"https?://[^\s'\"<>\\)]+", str(js or "")):
+        u = m.group(0).rstrip('",')
+        if u and u not in seen:
+            seen.add(u)
+            out.append(u)
+    return out
+
+
+def extract_json_tail(eu):
+    """「URL 前缀 + JSON 数组」拼接形态降级：取第一个 ``[`` 起的 JSON 段宽松解析。
+
+    真机实证（豆瓣阅读）：exploreUrl 写成 ``https://站点/[{...分类...}]``，
+    整串既非合法 JSON 也非 ``标题::URL`` 文本行。剥掉 URL 前缀后 JSON 段
+    宽松可解析即采用；失败返回 None。
+    """
+    eu = str(eu or "").strip()
+    i = eu.find("[")
+    if i <= 0:
+        return None
+    arr = lenient_json(eu[i:])
+    return arr if isinstance(arr, list) and arr else None
+
+
 def classify_explore(eu):
     eu = str(eu or "").strip()
     if eu.startswith("@js:") or eu.startswith("<js>"):
@@ -112,6 +163,8 @@ def classify_explore(eu):
         json.loads(eu)
         return "JSON_ARRAY"
     except Exception:
+        if lenient_json(eu) is not None or extract_json_tail(eu) is not None:
+            return "JSON_LENIENT"
         return "TITLE_URL"
 
 
@@ -150,17 +203,33 @@ def extract_eval_result(text):
 
 
 def parse_kinds(source, mcp=None, eval_timeout=60):
-    """返回 (kinds:list[dict], fmt:str)。JS_SCRIPT 需 mcp 在 App JS 环境求值。"""
+    """返回 (kinds:list[dict], fmt:str)。JS_SCRIPT 需 mcp 在 App JS 环境求值。
+
+    降级通道（真机 E2E 实证缺陷修复）：
+    - JSON 严格解析失败 → 宽松解析（无引号 key/单引号/尾逗号）；
+    - JS 求值失败 → 从脚本文本静态提取内嵌 http(s) URL 作候选入口。
+    """
     eu = str(source.get("exploreUrl") or "").strip()
     if not eu:
         return [], "EMPTY"
     fmt = classify_explore(eu)
-    if fmt == "JSON_ARRAY":
-        try:
-            arr = json.loads(eu)
-            return (arr if isinstance(arr, list) else []), fmt
-        except Exception:
-            return [], "JSON_PARSE_FAIL"
+    if fmt in ("JSON_ARRAY", "JSON_LENIENT"):
+        if fmt == "JSON_ARRAY":
+            try:
+                arr = json.loads(eu)
+                return (arr if isinstance(arr, list) else []), fmt
+            except Exception:
+                arr = lenient_json(eu)
+                if isinstance(arr, list) and arr:
+                    return arr, fmt
+                return [], "JSON_PARSE_FAIL"
+        arr = lenient_json(eu)
+        if isinstance(arr, list) and arr:
+            return arr, fmt
+        arr = extract_json_tail(eu)
+        if isinstance(arr, list) and arr:
+            return arr, fmt
+        return parse_title_url(eu), fmt
     if fmt == "JS_SCRIPT":
         if mcp is None:
             return [], "JS_NEEDS_MCP"
@@ -168,6 +237,9 @@ def parse_kinds(source, mcp=None, eval_timeout=60):
         r = mcp.call("eval_js", {"js": js, "url": source.get("bookSourceUrl"), "timeoutSec": eval_timeout})
         seg = extract_eval_result(r.get("text", ""))
         if r.get("isError") or not seg:
+            urls = extract_js_urls(js)
+            if urls:
+                return [{"title": "", "url": u} for u in urls], fmt
             return [], "JS_EVAL_FAIL"
         try:
             arr = json.loads(seg)
@@ -180,25 +252,85 @@ def parse_kinds(source, mcp=None, eval_timeout=60):
 
 
 def resolve_url(raw, base):
-    """展开 <a,b,c> 取首个非空；{{page}}->1；前导冒号去除；相对路径转绝对。"""
+    """URL 归一化：{{page}} 表达式按 page=1 求值；<a,b,c> 按 Legado 语义取第 1 项；
+    前导冒号去除；相对路径转绝对。
+
+    语义对齐源码（AnalyzeUrl.replaceKeyPageJs / <a,b,c> 模板）：
+    - `<a,b,c>` 按当前页码取第 page 项，page=1 取第 1 项——首项可为空
+      （`<,{{page}}>` 表示首页无页码），不再是「首个非空」；
+    - `{{...page...}}` 支持算术/比较/三元表达式（如 `{{(page-1)*20}}`、
+      `{{page-1==0?"":page}}`），按 page=1 求值；不含 page 的模板原样保留。
+    """
     raw = str(raw or "").strip()
     if not raw or raw.startswith("javascript:"):
         return ""
 
     def repl(mo):
-        for opt in mo.group(1).split(","):
-            opt = opt.strip()
-            if opt:
-                return opt
+        parts = mo.group(1).split(",")
+        if parts:
+            return parts[0].strip()
         return ""
 
     raw = re.sub(r"<([^<>]*)>", repl, raw)
-    raw = raw.replace("{{page}}", "1")
+    raw = re.sub(r"\{\{([^{}]*)\}\}", lambda m: eval_page_expr(m.group(1)), raw)
     if raw.startswith(":"):
         raw = raw[1:]
     if raw.startswith("http://") or raw.startswith("https://"):
         return raw
     return urljoin(base, raw)
+
+
+# 页码表达式白名单求值（ast 节点白名单，page 固定为 1）
+_AST_OK = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant, ast.Name, ast.Load,
+           ast.Compare, ast.IfExp, ast.BoolOp, ast.Add, ast.Sub, ast.Mult, ast.Div,
+           ast.Mod, ast.Pow, ast.Eq, ast.NotEq, ast.Lt, ast.Gt, ast.LtE, ast.GtE,
+           ast.And, ast.Or, ast.Not, ast.USub, ast.UAdd)
+_TERN_RE = re.compile(r"^(.+)\?(.+):(.+)$", re.S)
+
+
+def _ast_ok(node):
+    if not isinstance(node, _AST_OK):
+        return False
+    for child in ast.iter_child_nodes(node):
+        if not _ast_ok(child):
+            return False
+    return True
+
+
+def _page_scalar(expr):
+    """把含 page 的算术/比较表达式按 page=1 求值；失败返回 1。"""
+    expr = expr.replace("===", "==").replace("!==", "!=")
+    try:
+        tree = ast.parse(expr.strip(), mode="eval")
+    except Exception:
+        return 1
+    if not _ast_ok(tree.body):
+        return 1
+    try:
+        return eval(compile(tree, "<page>", "eval"), {"__builtins__": {}}, {"page": 1})
+    except Exception:
+        return 1
+
+
+def eval_page_expr(expr):
+    """{{...}} 内含 page 的表达式按 page=1 求值；支持 JS 三元 `cond ? a : b`；
+    不含 page 的模板原样返回（保留 {{key}} 等占位不被破坏）。
+    """
+    expr = (expr or "").strip()
+    if not re.search(r"\bpage\b", expr):
+        return "{{" + expr + "}}"
+    m = _TERN_RE.match(expr)
+    if m:
+        cond = _page_scalar(m.group(1))
+        branch = (m.group(2) if cond else m.group(3)).strip()
+        if branch == "":
+            return ""
+        if re.match(r"^(['\"]).*\1$", branch):
+            return branch[1:-1]
+        if re.match(r"^-?\d+$", branch):
+            return branch
+        return eval_page_expr(branch)
+    return str(_page_scalar(expr))
 
 
 def kind_urls(kinds, base):
