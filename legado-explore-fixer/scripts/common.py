@@ -346,6 +346,176 @@ def kind_urls(kinds, base):
     return out
 
 
+# ---------- URL 尾部选项解析 ----------
+# 移植自 GitHub farfarfun-read/funread（MIT）的 engine/fetch.py 核心三件套：
+# 从末尾找配平 {...}、GSON 宽松对齐解析、url,{options} 切分。真机实证：
+# 选项段语法成立但内容读不懂时也必须从 URL 摘掉——带着 ,{...} 发请求必然 404。
+_LAX_IDENT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-$.")
+
+
+def _find_trailing_json(text):
+    """从末尾找配平的 ``{...}`` 起始下标；不能 split(",")——URL 与 JSON 值里都可能有逗号。"""
+    stripped = text.rstrip()
+    if not stripped.endswith("}"):
+        return None
+    depth = 0
+    in_string = False
+    index = len(stripped) - 1
+    while index >= 0:
+        char = stripped[index]
+        if in_string:
+            if char == '"' and (index == 0 or stripped[index - 1] != "\\"):
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char == "}":
+            depth += 1
+        elif char == "{":
+            depth -= 1
+            if depth == 0:
+                return index
+        index -= 1
+    return None
+
+
+def _is_number_word(word):
+    try:
+        float(word)
+    except ValueError:
+        return False
+    return True
+
+
+def _relax_lax_json(text):
+    """把 JS 对象字面量修成合法 JSON：单引号串、裸键名、裸字符串值、尾逗号、
+    字符串外二次编码反斜杠（Legado 端 GSON 宽松模式本就接受，属行为对齐非容错）。"""
+    out = []
+    index = 0
+    total = len(text)
+    while index < total:
+        char = text[index]
+        if char == '"':
+            out.append(char)
+            index += 1
+            while index < total:
+                out.append(text[index])
+                if text[index] == "\\" and index + 1 < total:
+                    index += 1
+                    out.append(text[index])
+                elif text[index] == '"':
+                    index += 1
+                    break
+                index += 1
+            continue
+        if char == "\\":
+            nxt = text[index + 1] if index + 1 < total else ""
+            if nxt in "ntr":
+                out.append(" ")
+                index += 2
+            else:
+                index += 1
+            continue
+        if char == "'":
+            index += 1
+            buf = []
+            while index < total and text[index] != "'":
+                if text[index] == "\\" and index + 1 < total:
+                    buf.append(text[index + 1] if text[index + 1] != "'" else "'")
+                    index += 2
+                    continue
+                buf.append(text[index])
+                index += 1
+            index += 1
+            out.append(json.dumps("".join(buf), ensure_ascii=False))
+            continue
+        if char in _LAX_IDENT_CHARS:
+            start = index
+            while index < total and text[index] in _LAX_IDENT_CHARS:
+                index += 1
+            word = text[start:index]
+            after = index
+            while after < total and text[after].isspace():
+                after += 1
+            if after < total and text[after] == ":":
+                out.append(json.dumps(word, ensure_ascii=False))
+            elif word in ("true", "false", "null") or _is_number_word(word):
+                out.append(word)
+            else:
+                out.append(json.dumps(word, ensure_ascii=False))
+            continue
+        if char in "}]":
+            while out and (out[-1].isspace() or out[-1] == ","):
+                if out[-1] == ",":
+                    out.pop()
+                    break
+                out.pop()
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def loads_lax(text):
+    """按 GSON 宽松程度解析一段 JSON；失败返回 None。"""
+    stripped = (text or "").strip()
+    if not stripped:
+        return None
+    try:
+        return json.loads(stripped)
+    except Exception:
+        pass
+    try:
+        return json.loads(_relax_lax_json(stripped))
+    except Exception:
+        return None
+
+
+def split_url_options(raw):
+    """把 ``url,{options}`` 切成 ``(url, options_dict)``；无选项返回 ``(原文, {})``。
+
+    选项段语法上成立（逗号 + 配平 ``{}``）但内容读不懂时同样摘除——只摘不拼。
+    """
+    text = (raw or "").strip()
+    if not text:
+        return "", {}
+    start = _find_trailing_json(text)
+    if start is None or start == 0:
+        return text, {}
+    head = text[:start].rstrip()
+    if not head.endswith(","):
+        return text, {}
+    options = loads_lax(text[start:])
+    url = head[:-1].rstrip()
+    if not isinstance(options, dict):
+        return url, {}
+    return url, options
+
+
+def parse_url_options(raw, default_headers=None):
+    """解析一条带选项的 URL 规则，返回
+    ``{"url","method","body","charset","headers"}``；无选项段时按 GET 直发。
+    """
+    url, options = split_url_options(raw)
+    headers = dict(default_headers or {})
+    raw_headers = options.get("headers")
+    if isinstance(raw_headers, dict):
+        headers.update({str(k): str(v) for k, v in raw_headers.items()})
+    elif isinstance(raw_headers, str) and raw_headers.strip():
+        parsed = loads_lax(raw_headers)
+        if isinstance(parsed, dict):
+            headers.update({str(k): str(v) for k, v in parsed.items()})
+    body = options.get("body", "")
+    if isinstance(body, (dict, list)):
+        body = json.dumps(body, ensure_ascii=False)
+    method = str(options.get("method") or ("POST" if body else "GET")).upper()
+    return {
+        "url": url,
+        "method": method,
+        "body": str(body or ""),
+        "charset": str(options.get("charset") or ""),
+        "headers": headers,
+    }
+
+
 # ---------- debug_source 结果解析 ----------
 def count_books(text):
     for ln in (text or "").splitlines():
