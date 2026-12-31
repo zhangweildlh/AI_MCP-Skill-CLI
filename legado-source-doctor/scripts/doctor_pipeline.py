@@ -40,7 +40,7 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
         return os.path.abspath(path) if path and not os.path.isabs(path) else path
 
     sources = _abs(sources)
-    for _k in ("config", "baseline"):
+    for _k in ("config", "baseline", "browser_evidence"):
         if o.get(_k):
             o[_k] = _abs(o[_k])
     rd = os.path.abspath(run_dir)
@@ -78,6 +78,8 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
             args = ["--in", p("check_result.json"), "--out", p("diagnose.json")] + cfg + mcp + kw
             if o.get("diagnose_limit"):
                 args += ["--limit", str(o["diagnose_limit"])]
+            if o.get("include_discover_failed") and sources and not from_web:
+                args += ["--include-discover-failed", "--sources", sources]
             out = p("diagnose.json")
         elif st == "fix":
             src_args = ["--from-web"] if from_web else ["--sources", sources]
@@ -88,6 +90,8 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
                 args += ["--fix-explore"]
             if o.get("only_rules"):
                 args += ["--only-rules", o["only_rules"]]
+            if o.get("browser_evidence"):
+                args += ["--browser-evidence", o["browser_evidence"]]
             if o.get("fix_dry_run"):
                 args += ["--dry-run"]
             out = p("fix_result.json")
@@ -105,6 +109,8 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
             args = ["--prefilter", p("prefilter.json"), "--check", p("check_result.json"),
                     "--diagnose", p("diagnose.json"), "--fix", p("fix_result.json"),
                     "--out", p("report.json"), "--md", p("report.md")]
+            if o.get("browser_evidence"):
+                args += ["--browser-evidence", o["browser_evidence"]]
             out = p("report.json")
         else:
             raise ValueError("未知步骤: %s" % st)
@@ -129,6 +135,10 @@ def main():
     p.add_argument("--baseline", default="", help="批检前书源快照 JSON（回写时恢复用户态并对照）")
     p.add_argument("--fix-explore", action="store_true")
     p.add_argument("--only-rules", default="")
+    p.add_argument("--include-discover-failed", action="store_true",
+                   help="诊断阶段显式附加「仅发现失效但四链路正常」的有效源（需 --sources）")
+    p.add_argument("--browser-evidence", default="",
+                   help="浏览器取证产物 JSON（browser_evidence.json；透传 fix 与 report）")
     p.add_argument("--fix-dry-run", action="store_true")
     p.add_argument("--delete-failed", action="store_true", help="写回阶段允许产出/执行删除失效源（仍受 --apply 门控）")
     p.add_argument("--apply", action="store_true", help="与 --delete-failed 同时给出才真正执行删除")
@@ -141,9 +151,10 @@ def main():
         raise SystemExit("需指定 --sources <书源.json> 或 --from-web")
     opts = {k: getattr(args, k) for k in (
         "config", "keyword", "mcp_url", "mcp_token", "web_url", "batch_size", "max_rounds",
-        "diagnose_limit", "baseline", "only_rules") if getattr(args, k)}
+        "diagnose_limit", "baseline", "only_rules", "browser_evidence") if getattr(args, k)}
     opts.update({"fix_explore": args.fix_explore, "fix_dry_run": args.fix_dry_run,
-                 "delete_failed": args.delete_failed, "apply": args.apply})
+                 "delete_failed": args.delete_failed, "apply": args.apply,
+                 "include_discover_failed": args.include_discover_failed})
     plan = build_plan(args.run_dir, steps, args.sources, args.from_web, opts)
     os.makedirs(args.run_dir, exist_ok=True)
     with open(os.path.join(args.run_dir, "plan.json"), "w", encoding="utf-8") as f:

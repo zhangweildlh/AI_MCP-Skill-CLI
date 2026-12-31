@@ -5,8 +5,10 @@
   R1 JS_MATCH_GUARD  未判空 X.match(R)[n] → 安全解包（修 Rhino TypeError: 无法读取 null 的属性）
   R2 JSON_TOLERANT   JSON.parse(变量) 注入尾随逗号容错（修 SyntaxError: Unexpected token / 尾部逗号）
   R3 REGEX_DIV_TYPO  Math.floor(/1000) 一类正则误用 → 数值（修 EvaluatorException: 正则文字没有限制）
+  R4 EXPLORE_JSON_NORMALIZE  宽松 JSON 的 exploreUrl 规范化为严格 JSON（修 App Gson 解析失败）
   S1 SEARCH_VARIANT  搜索入口确定性变体：相对地址补全 / charset 变体 / 常见搜索路径（可选先探测）
   E1 EXPLORE_REUSE   显式开启 --fix-explore 且发现规则缺失或发现链路失败时复用本站 ruleSearch，按「标题::入口」真机复验
+  B1 CSR_WEBVIEW     浏览器取证判定搜索页为 CSR 空壳时，为 searchUrl 追加 {"webView":true} 选项
 
 硬门：每个候选必须经 debug_source 四链路全绿（verify_strict 时另要求书籍总数>0、章节数>1）才保留，
 否则立即回滚原源；每源最多 max_fix_rounds 个候选。发现规则缺失不作为默认修复目标。
@@ -25,9 +27,10 @@ from collections import Counter
 from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (LegadoMCP, LegadoWeb, dump_json, ensure_services, host_of_url,  # noqa: E402
-                           load_config, load_json, note, page_one_url, parse_explore_entries,
-                           probe_url_ex, rank_explore_entry, set_path)
+from doctor_common import (LegadoMCP, LegadoWeb, dump_json, ensure_services, explore_probe_key,  # noqa: E402
+                           host_of_url, load_config, load_json, merge_url_option, note,
+                           page_one_url, parse_explore_entries, probe_url_ex,
+                           rank_explore_entry, set_path, strict_explore_json)
 from doctor_diagnose import diagnose  # noqa: E402
 
 MATCH_RE = re.compile(r"""([A-Za-z_$][\w$.]*|"[^"\n]*"|'[^'\n]*')\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]""")
@@ -38,7 +41,7 @@ RULE_FIELDS = ("ruleSearch", "ruleBookInfo", "ruleToc", "ruleContent", "ruleExpl
 COMMON_SEARCH_PATHS = ["/search?keyword={{key}}", "/search?keywords={{key}}", "/search?key={{key}}",
                        "/search?wd={{key}}", "/search/{{key}}", "/s?wd={{key}}", "/s/{{key}}",
                        "/search.php?keyword={{key}}", "/so/{{key}}"]
-ALL_RULES = ("R1", "R2", "R3", "S1", "E1")
+ALL_RULES = ("R1", "R2", "R3", "R4", "S1", "E1", "B1")
 
 
 def iter_strings(obj, path=""):
@@ -108,22 +111,32 @@ def search_url_variants(src):
     return out
 
 
-def explore_probe_key(src):
-    """构造发现链路的 debug_source key（标题::真实入口，page=1 求值、列表页优先）；无法定位返回空串。"""
-    entries = parse_explore_entries(src.get("exploreUrl"))
-    base_host = host_of_url(src.get("bookSourceUrl"))
-    ranked = []
-    for idx, item in enumerate(entries):
-        u = page_one_url(item[1])
-        if u.startswith("/") and not u.startswith("//") and base_host:
-            u = base_host + u
-        if u.startswith(("http://", "https://")):
-            ranked.append((rank_explore_entry(item), idx, item[0], u))
-    if not ranked:
-        return ""
-    ranked.sort(key=lambda x: (x[0], x[1]))
-    _, _, title, u = ranked[0]
-    return "%s::%s" % (title, u)
+def apply_r4(src):
+    """宽松 JSON 的 exploreUrl 归一为严格 JSON（修 App Gson 解析异常）。"""
+    patches = {}
+    for path, val in iter_strings(src):
+        if path.split(".")[0] not in ("exploreUrl",):
+            continue
+        strict = strict_explore_json(val)
+        if strict:
+            patches[path] = strict
+    return patches
+
+
+def evidence_map(data):
+    """浏览器取证产物 → {bookSourceUrl: 记录}（兼容 by_url 映射与 items 列表两种形态）。"""
+    if isinstance(data, dict):
+        by = data.get("by_url")
+        if isinstance(by, dict):
+            return by
+        items = data.get("items")
+        if isinstance(items, list):
+            return {str(x.get("bookSourceUrl")): x for x in items if isinstance(x, dict) and x.get("bookSourceUrl")}
+        if data and all(isinstance(v, dict) for v in data.values()):
+            return data
+    if isinstance(data, list):
+        return {str(x.get("bookSourceUrl")): x for x in data if isinstance(x, dict) and x.get("bookSourceUrl")}
+    return {}
 
 
 def apply_s1(src):
@@ -146,10 +159,12 @@ def probe_search_variants(src, keyword, timeout=8):
     return []
 
 
-def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=None):
+def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=None,
+                     browser_evidence=None):
     """按诊断结果生成候选补丁列表 [(规则标签, 补丁字典)]。
 
     probe_paths：可选的已探测搜索候选（由 probe_search_variants 产出）；为 None 时用无网络的变体。
+    browser_evidence：可选浏览器取证映射（bookSourceUrl -> 取证记录），仅用于 CSR→webView 候选。
     """
     code = diag.get("error_code", "")
     subtype = diag.get("subtype", "")
@@ -179,6 +194,19 @@ def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=
         p = apply_r3(src)
         if p:
             cands.append(("R3_REGEX_DIV_TYPO", p))
+    if "R4" in allow and (code == "EXPLORE_URL_JSON_SYNTAX" or subtype == "EXPLORE_JSON_INVALID"):
+        p = apply_r4(src)
+        if p:
+            cands.append(("R4_EXPLORE_JSON_NORMALIZE", p))
+    if "B1" in allow:
+        ev = evidence_map(browser_evidence).get(str(src.get("bookSourceUrl"))) if browser_evidence else None
+        ev = ev if isinstance(ev, dict) else {}
+        su = str(src.get("searchUrl") or "")
+        if (ev.get("render_kind") == "csr" and ev.get("target_kind") == "search"
+                and su and "webView" not in su and not su.startswith(("@js:", "<js>"))):
+            merged = merge_url_option(su, {"webView": True})
+            if merged != su:
+                cands.append(("B1_CSR_WEBVIEW", {"searchUrl": merged}))
     if "S1" in allow and code == "EMPTY_RESULT" and diag.get("stage") == "search":
         variants = probe_paths if probe_paths is not None else search_url_variants(src)
         for i, p in enumerate(variants, 1):
@@ -238,6 +266,8 @@ def main():
     p.add_argument("--max-rounds", type=int, default=None)
     p.add_argument("--fix-explore", action="store_true")
     p.add_argument("--only-rules", default="", help="仅启用指定规则，逗号分隔，如 R1,R2")
+    p.add_argument("--browser-evidence", default="",
+                   help="浏览器取证产物 JSON（browser_probe.py --mode consume 输出；用于 CSR→webView 候选）")
     p.add_argument("--select", default="", help="仅处理指定 URL 子串命中的源（可逗号分隔多个）")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--dry-run", action="store_true", help="只生成候选补丁并落盘，不推真机")
@@ -246,6 +276,13 @@ def main():
 
     cfg = load_config(args)
     only_rules = [x.strip() for x in (args.only_rules or "").split(",") if x.strip()]
+    browser_evidence = None
+    if args.browser_evidence:
+        if os.path.isfile(args.browser_evidence):
+            browser_evidence = evidence_map(load_json(args.browser_evidence))
+            note("BROWSER_EVIDENCE_LOADED", len(browser_evidence))
+        else:
+            note("BROWSER_EVIDENCE_MISSING:", args.browser_evidence)
     diag_rows = load_json(args.inp)["items"]
     if args.select:
         keys = [k for k in args.select.split(",") if k]
@@ -291,7 +328,7 @@ def main():
             except Exception:
                 probe_paths = None
         cands = build_candidates(base, diag, args.fix_explore, probe_paths=probe_paths,
-                                 only_rules=only_rules)
+                                 only_rules=only_rules, browser_evidence=browser_evidence)
         if not cands:
             failed.append({"url": u, "reason": "NO_PATCH:" + str(diag.get("error_code", "")),
                            "fault_domain": diag.get("fault_domain", ""),
@@ -322,12 +359,14 @@ def main():
             ok = False
             d = {}
             try:
-                dbg_key = explore_probe_key(base) if tag.startswith("E1") else cfg["keyword"]
+                # 发现链路相关补丁（E1 复用规则 / R4 归一 exploreUrl）以「标题::入口」复验发现阶段
+                explore_tag = tag.startswith(("E1", "R4"))
+                dbg_key = explore_probe_key(base) if explore_tag else cfg["keyword"]
                 r = m.call("debug_source", {"url": u, "key": dbg_key,
                                             "timeoutSec": cfg["debug_timeout"]}, retries=1, backoff=1.0)
                 d = diagnose(r.get("text", ""))
                 ok = verify_ok(d, cfg["verify_strict"])
-                if tag.startswith("E1") and not d.get("explore_ok"):
+                if explore_tag and not d.get("explore_ok"):
                     ok = False
             except Exception as e:
                 d = {"error_code": "MCP_EXCEPTION", "stage": "exception",

@@ -26,7 +26,7 @@ from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor_common import (LegadoMCP, detect_access_control, detect_waf, dump_json,  # noqa: E402
-                           load_config, load_json, note)
+                           explore_probe_key, load_config, load_json, note)
 
 STAGE_MARKS = [
     ("content", "︾开始解析正文页"),
@@ -57,6 +57,8 @@ def fault_domain(code, subtype="", detail="", text=""):
         return "channel", False
     if code == "SOURCE_NOT_FOUND":
         return "unknown", True
+    if code == "EXPLORE_URL_JSON_SYNTAX" or subtype == "EXPLORE_JSON_INVALID":
+        return "rule", False
     if code in ("CSS_SELECTOR", "JSONPATH") or subtype in (
             "NULL_ACCESS", "JSON_SYNTAX", "REGEX_DIV_TYPO"):
         return "rule", False
@@ -88,6 +90,8 @@ def classify_error(err, line=""):
     if not e:
         return "EMPTY_RESULT", ""
     hint = _line_hints(line)
+    if "JsonSyntaxException" in e or "MalformedJsonException" in e or "Expected URL scheme" in e:
+        return "EXPLORE_URL_JSON_SYNTAX", "EXPLORE_JSON_INVALID"
     if "EcmaError" in e:
         sub = "GENERIC"
         if "null 的属性" in e or "undefined 的属性" in e:
@@ -143,7 +147,15 @@ def diagnose(text):
     errors = [m.group(1).strip()[:220] for m in ERR_RE.finditer(text)]
     err = errors[0] if errors else ""
     src_line = next((ln.strip() for ln in text.splitlines() if "→" in ln), "")[:220]
+    json_bad_line = next((ln.strip() for ln in text.splitlines()
+                          if "JsonSyntaxException" in ln or "MalformedJsonException" in ln
+                          or "Expected URL scheme" in ln), "")
+    if json_bad_line:
+        err = err or json_bad_line[:220]
     code, subtype = classify_error(err, src_line)
+    if code == "EXPLORE_URL_JSON_SYNTAX":
+        # 该错误发生在解析 exploreUrl 时，与执行到哪条链路无关，阶段强制归发现链路
+        last_stage = "explore"
     if not err:
         if detect_waf(text):
             code, subtype = "SITE_BLOCK", "WAF"
@@ -165,6 +177,26 @@ def diagnose(text):
             "source_line_no": int(m_no.group(1)) if m_no else None}
 
 
+def select_targets(items, sources_map=None, include_discover_failed=False):
+    """选择诊断目标：默认仅 INVALID；显式开启后附加「仅发现失效但四链路正常」的有效源，
+    并为其返回发现链路 probe key（标题::入口），用于按发现阶段实测。返回 [(url, key|None)]。
+    """
+    src_map = sources_map or {}
+    out = []
+    for x in items:
+        st = x.get("status")
+        if st == "INVALID":
+            out.append((x["url"], None))
+            continue
+        if include_discover_failed and st == "VALID":
+            links = x.get("links") or {}
+            if links.get("discover_failed") or x.get("discover_only"):
+                key = explore_probe_key(src_map.get(x["url"]))
+                if key:
+                    out.append((x["url"], key))
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(description="逐源真机诊断")
     p.add_argument("--in", dest="inp", required=True)
@@ -174,6 +206,9 @@ def main():
     p.add_argument("--mcp-token", default=None)
     p.add_argument("--debug-timeout", type=int, default=None)
     p.add_argument("--keyword", default=None)
+    p.add_argument("--sources", default="", help="书源集合 JSON（--include-discover-failed 需要）")
+    p.add_argument("--include-discover-failed", action="store_true",
+                   help="显式附加「仅发现失效但四链路正常」的有效源，按发现阶段实测（默认关闭）")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--resume", action="store_true")
     args = p.parse_args()
@@ -181,23 +216,31 @@ def main():
     cfg = load_config(args)
     data = load_json(args.inp)
     items = data["items"] if isinstance(data, dict) and "items" in data else data
-    targets = [x["url"] for x in items if x.get("status") == "INVALID"]
+    src_map = {}
+    if args.include_discover_failed:
+        if not args.sources:
+            raise SystemExit("--include-discover-failed 需同时提供 --sources")
+        raw = load_json(args.sources)
+        raw = raw.get("data") if isinstance(raw, dict) else raw
+        src_map = {str(s.get("bookSourceUrl")): s for s in raw if isinstance(s, dict)}
+    targets = select_targets(items, src_map, args.include_discover_failed)
     if args.limit:
         targets = targets[:args.limit]
     done = {}
     if args.resume and os.path.isfile(args.out):
         done = {x["url"]: x for x in load_json(args.out).get("items", [])}
-    todo = [u for u in targets if u not in done]
+    todo = [(u, k) for u, k in targets if u not in done]
     note("DIAG_TARGETS %d (todo %d)" % (len(targets), len(todo)))
 
     m = LegadoMCP(cfg)
     rows = list(done.values())
     t0 = time.time()
-    for i, u in enumerate(todo, 1):
+    for i, (u, key_override) in enumerate(todo, 1):
         try:
-            r = m.call("debug_source", {"url": u, "key": cfg["keyword"],
+            r = m.call("debug_source", {"url": u, "key": key_override or cfg["keyword"],
                                         "timeoutSec": cfg["debug_timeout"]}, retries=1, backoff=1.0)
             d = diagnose(r.get("text", ""))
+            d["probe_key_kind"] = "explore" if key_override else "search"
             d["mcp_error"] = bool(r.get("isError"))
         except Exception as e:
             d = {"stage": "unknown", "error_code": "MCP_EXCEPTION", "subtype": "",

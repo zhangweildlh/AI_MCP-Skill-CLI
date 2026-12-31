@@ -2,7 +2,7 @@
 name: legado-source-doctor
 description: 阅读（Legado）书源批量体检与自动精修的端到端执行技能：基于 Web/MCP 双服务协同，对书源集合文件或手机端实时书源执行「预筛 + 五链路实测（搜索/详情/目录/正文/JS-规则-正则）+ 规则自动精修 + 真机复验 + 回写与失效源处置」自闭环，并产出数量守恒与证据链报告。关键词：书源体检、书源校验、书源精修、书源修复、验源、修源、失效书源、五链路、check_source、debug_source、书源回写、书源清理。当用户说「批量校验书源」「修一下失效书源」「验源/修源」时触发，或提交书源 JSON、书源目录要求体检时触发。适用于 Legado 书源批量治理与自动修复场景。不适用于单站从零编写新书源、订阅源或朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.4.1"
+  version: "1.5.0"
 ---
 
 # Legado 书源批量体检与自动精修（legado-source-doctor）
@@ -23,12 +23,14 @@ metadata:
 
 ## 2. 工作原理
 
-阅读 App 内置两套互相独立的服务，构成本技能的唯一执行通道：
+阅读 App 内置两套互相独立的服务，构成本技能的核心执行与裁决通道：
 
 - **Web 服务**（HTTP）：全量书源读取无字符截断，批量写回与批量删除的唯一通道。
 - **MCP 服务**（Streamable HTTP）：唯一能进入 App 原生规则引擎与 JS 运行环境的通道，提供 `check_source`（批量五链路校验）、`debug_source`（逐源四链路调试）、`eval_js`（真机 JS 环境复现）、Cookie 工具、发现容器工具。
 
 两者协作逻辑：**Web 负责「读全量、取基底、保态写回」，MCP 负责「真机判定与复验」**。离线静态检查只负责提前挑出确定性规则缺陷，不作为交付事实。
+
+**第三观测点（可选，证据不裁决）**：`browser_probe.py` 以**零耦合编排**方式调用外部浏览器技能 `chrome-devtools` 与本地有头浏览器（只通过「约定位置/环境变量探测 + 子进程调用其 CLI + 产物消费」四类指针，不内嵌、不复制其代码，不硬编码绝对路径）。首次调用先探测一次：技能未安装或无有头浏览器时打印 `BROWSER_PROBE_UNAVAILABLE` 并优雅降级（退出码 0），不调用、不阻塞。其产物仅作证据（渲染类型、原始响应锚点数、DOM 结构），用于诊断归因与 CSR 空壳的 `webView` 候选；**书源有效/失效与写回权仍唯一归 Web/MCP 真机四链路**。
 
 ## 3. 判定口径
 
@@ -70,8 +72,9 @@ metadata:
 | 1 预筛 | `doctor_prefilter.py` | 书源 JSON 或 `--from-web` | `prefilter.json`（DEAD_SITE / STRUCT_INVALID / NEED_CHECK / SKIPPED_PRIVATE + 每源 probe_bucket、waf_suspected、charset_hint） |
 | 2 静态规则链 | `doctor_lint.py` | 书源 JSON | `lint.json`（error / warning 明细 + 可修规则标记 + URL 字段 XPath 检查） |
 | 3 真机五链路 | `doctor_check.py` | `prefilter.json` + `lint.json` | `check_result.json`（五链路状态 + VALID / INVALID / UNJUDGED / SKIPPED 判定） |
-| 4 逐源诊断 | `doctor_diagnose.py` | `check_result.json` | `diagnose.json`（失败阶段、错误类别、亚型、故障域、阻断停手标记、出错源码行） |
-| 5 自动精修 | `doctor_fix.py` | `diagnose.json` + 基线源 | `fix_result.json`（精修成功集合 + 每次尝试记录 + 失败分类） |
+| 4 逐源诊断 | `doctor_diagnose.py` | `check_result.json`（+ 可选 `--sources --include-discover-failed`） | `diagnose.json`（失败阶段、错误类别、亚型、故障域、阻断停手标记、出错源码行） |
+| 4.5 浏览器取证（可选） | `browser_probe.py` | `--mode detect` 探测；`--mode drive --sources --diagnose` 取证；`--mode consume` 归一 | `browser_evidence.json`（渲染类型/DOM 统计/原始响应特征；仅证据） |
+| 5 自动精修 | `doctor_fix.py` | `diagnose.json` + 基线源（+ 可选 `--browser-evidence`，+ `--fix-explore`） | `fix_result.json`（精修成功集合 + 每次尝试记录 + 失败分类） |
 | 6 回写与报告 | `doctor_writeback.py`、`doctor_report.py` | `fix_result.json` + `check_result.json`（+ 批检前基线快照） | `writeback.json`、`report.json`、`report.md` |
 
 **一键编排（推荐入口）**：`doctor_pipeline.py --run-dir <目录> --from-web`（或 `--sources 书源.json`）按序串起上述七步，产物统一落 run 目录；`--steps` 可只跑子集，`--dry-run` 只打印计划，任一步非零退出即停止。手动分步执行见第 8 节。
@@ -85,33 +88,35 @@ metadata:
 
 ## 5. 脚本索引
 
-全部脚本位于 `scripts/` 目录，纯标准库实现（不需第三方依赖），可用任意 Python 3.8+ 运行。
+全部脚本位于 `scripts/` 目录，纯标准库实现（不需第三方依赖），可用任意 Python 3.8+ 运行；`browser_probe.py` 只在运行时以子进程调用外部浏览器技能 CLI，自身同样纯标准库。
 
 | 脚本 | 作用 | 关键参数 |
 |---|---|---|
-| `doctor_common.py` | 配置加载、MCP/Web 客户端、服务预检、保态写回、失效口径判定、证据分层与发现入口解析 | 库模块 |
+| `doctor_common.py` | 配置加载、MCP/Web 客户端、服务预检、保态写回、失效口径判定、证据分层、发现入口解析、基线对账与 URL 选项合并 | 库模块 |
 | `doctor_probe.py` | 双服务可达性预检（第 0 步） | `--config` |
 | `doctor_lint.py` | 第五链路静态校验（字段白名单、类型约束、URL 字段 XPath、replaceRegex 结构、Rhino 边界、浏览器 API、java.* 白名单） | `--in --out [--blocking-only]` |
 | `doctor_prefilter.py` | 归一化 + 静态校验 + host 级连通性预筛 + 单次失败不判死 | `--in \| --from-web --out --lint-out` |
 | `doctor_check.py` | 真机五链路批量校验 + UNJUDGED 判定 | `--in --out --lint-in [--batch-size --check-timeout --resume]` |
-| `doctor_diagnose.py` | 逐源真机诊断（阶段/错误码/亚型/故障域/阻断标记/源码行） | `--in --out [--limit --resume]` |
-| `doctor_fix.py` | 规则自动精修引擎（R1/R2/R3/S1/E1，阻断停手 + 严格复验门） | `--in --sources \| --from-web --out [--fix-explore --only-rules --select --limit --dry-run --resume --max-rounds]` |
+| `doctor_diagnose.py` | 逐源真机诊断（阶段/错误码/亚型/故障域/阻断标记/源码行） | `--in --out [--limit --resume --sources --include-discover-failed]` |
+| `browser_probe.py` | 第三观测点：零耦合编排外部 `chrome-devtools` 技能与有头浏览器，探测→取证→消费（仅证据不裁决） | `--mode detect\|drive\|consume [--sources --diagnose --keyword --out --limit --timeout]` |
+| `doctor_fix.py` | 规则自动精修引擎（R1/R2/R3/R4/S1/E1/B1，阻断停手 + 严格复验门） | `--in --sources \| --from-web --out [--fix-explore --only-rules --select --limit --dry-run --resume --max-rounds --browser-evidence]` |
 | `doctor_writeback.py` | 回写覆盖 + 基线保态恢复 + 失效源处置 + 终检 | `--fix --check --out [--baseline --delete-failed --apply --delete-allowlist --save-patched]` |
-| `doctor_report.py` | 数量守恒与证据链报告（含故障域分布、阻断计数、证据完整率） | `--prefilter --check [--diagnose --fix] --out [--md]` |
-| `doctor_pipeline.py` | 一键编排七步（纯编排，不复制业务逻辑） | `--run-dir (--sources\|--from-web) [--steps all\|… --dry-run --baseline --delete-failed --apply …]` |
-| `selftest.py` | 正式回归自检（53 项纯函数用例、不触网） | `[--json]` |
+| `doctor_report.py` | 数量守恒与证据链报告（含故障域分布、阻断计数、证据完整率、浏览器取证分布） | `--prefilter --check [--diagnose --fix --browser-evidence] --out [--md]` |
+| `doctor_pipeline.py` | 一键编排七步（纯编排，不复制业务逻辑） | `--run-dir (--sources\|--from-web) [--steps all\|… --dry-run --baseline --delete-failed --apply --include-discover-failed --browser-evidence …]` |
+| `selftest.py` | 正式回归自检（65 项纯函数用例、不触网） | `[--json]` |
 
 配置优先级：**命令行参数 > 环境变量 > 配置文件 > 默认值**。环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`、`LEGADO_MCP_CONFIG`、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`、`LEGADO_KEYWORD`、`LEGADO_CONFIG`。
 
-可写补丁规则（R1 未判空下标 / R2 JSON 尾逗号 / R3 正则误用 / S1 搜索入口变体 / E1 发现规则复用）与不可自动修清单见 `references/判定矩阵与失效口径.md`；吸收来源与实现映射见 `references/方法论与生态参考.md`。
+可写补丁规则（R1 未判空下标 / R2 JSON 尾逗号 / R3 正则误用 / R4 宽松 exploreUrl 归一 / S1 搜索入口变体 / E1 发现规则复用 / B1 浏览器取证 CSR→webView）与不可自动修清单见 `references/判定矩阵与失效口径.md`；吸收来源与实现映射见 `references/方法论与生态参考.md`。
 
 ## 6. 前置条件
 
 1. 手机端阅读 App 已开启 Web 服务与 MCP 服务，二者端点可达。
 2. MCP 端点需 Bearer Token；可由 App 设置查看，或使用桥接配置文件（`--mcp-config` / `LEGADO_MCP_CONFIG`，JSON 内 `mcpServers.legado.url` 与 `headers.Authorization` 会被自动读取）。
 3. Web 端点可显式给出（`--web-url`），未给出时按 MCP 主机 + `web_port` 推导。
-4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 58/58 PASS`；不通过时不得进入批量执行。
+4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 65/65 PASS`；不通过时不得进入批量执行。
 5. 批检前用 Web `/getBookSources` 导出一份全量快照作为 `--baseline`；`check_source` 会给失效源写分组标记与响应耗时，回写阶段用它整库恢复用户态并做终检对照。
+6. 第三观测点（可选，非必需）：已安装独立技能 `chrome-devtools` 且本机有可连接的有头浏览器；通过 `browser_probe.py --mode detect` 首次探测，条件不成立自动降级为双通道，不影响本技能任何其他功能。
 
 ## 7. 红线与人工确认点
 
@@ -121,6 +126,7 @@ metadata:
 4. **删除手机端书源属不可逆动作**：必须先跑 `--dry-run` 产出清单并经人工确认，再加 `--apply` 执行。
 5. **保态恢复优先**：有 `--baseline` 时先恢复用户态再判差异；无基线时不得声称用户态零差异。
 6. **不做静默降级**：脚本失败、通道不可达、超时未判定都要如实记录并停止，不得以「看起来通过」替代真机证据；`UNJUDGED` 独立成桶，不得并入有效或失效。
+7. **第三观测点不裁决**：`browser_probe.py` 的产物只作证据/候选来源，不得据此判有效或失效、不得跳过真机 `debug_source` 复验；命中 `blocked` 的源不送浏览器探测；浏览器侧同样不绕过登录/验证码/付费墙。
 
 ## 8. 最小可运行示例
 
@@ -143,11 +149,17 @@ python doctor_pipeline.py --run-dir run/20261231 --from-web \
 python doctor_prefilter.py --in /path/to/sources.json --out ../run/prefilter.json --lint-out ../run/lint.json
 python doctor_check.py --in ../run/prefilter.json --lint-in ../run/lint.json --out ../run/check_result.json
 python doctor_diagnose.py --in ../run/check_result.json --out ../run/diagnose.json
-python doctor_fix.py --in ../run/diagnose.json --sources /path/to/sources.json --out ../run/fix_result.json
+# 可选：第三观测点（首次调用先探测；不可用自动优雅降级）
+python browser_probe.py --mode detect
+python browser_probe.py --mode drive --sources /path/to/sources.json --diagnose ../run/diagnose.json --out ../run/browser_probe
+python browser_probe.py --mode consume --out ../run/browser_probe
+python doctor_fix.py --in ../run/diagnose.json --sources /path/to/sources.json --out ../run/fix_result.json \
+    --browser-evidence ../run/browser_probe/browser_evidence.json
 python doctor_writeback.py --fix ../run/fix_result.json --check ../run/check_result.json \
     --baseline ../run/baseline.json --out ../run/writeback.json
 python doctor_report.py --prefilter ../run/prefilter.json --check ../run/check_result.json \
-    --diagnose ../run/diagnose.json --fix ../run/fix_result.json --out ../run/report.json --md ../run/report.md
+    --diagnose ../run/diagnose.json --fix ../run/fix_result.json \
+    --browser-evidence ../run/browser_probe/browser_evidence.json --out ../run/report.json --md ../run/report.md
 ```
 
 只排查不改动：`doctor_fix.py … --dry-run`（只产出候选补丁清单）；只测某几类补丁：`--only-rules R1,R2`。

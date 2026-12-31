@@ -17,17 +17,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (build_payload, copy_path, delete_payload, detect_access_control,  # noqa: E402
-                           detect_waf, eval_page_one, host_of_url, is_alias_source_url,
-                           is_blocked_host, judge_source_status, lenient_json_used,
-                           page_one_url, parse_explore_entries, probe_bucket,
-                           probe_services, probe_url, rank_explore_entry, set_path,
-                           sniff_charset, state_diff)
+from doctor_common import (baseline_diff, build_payload, copy_path, delete_payload,  # noqa: E402
+                           detect_access_control, detect_waf, eval_page_one, host_of_url,
+                           is_alias_source_url, is_blocked_host, judge_source_status,
+                           lenient_json_used, merge_url_option, page_one_url,
+                           parse_explore_entries, probe_bucket, probe_services, probe_url,
+                           probe_url_ex, rank_explore_entry, set_path, sniff_charset,
+                           state_diff, strict_explore_json)
 from doctor_lint import lint_source  # noqa: E402
 from doctor_check import build_rows, links_from_reason, parse_summary, replay_ckpt  # noqa: E402
-from doctor_diagnose import classify_error, diagnose, fault_domain  # noqa: E402
-from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_s1, build_candidates,  # noqa: E402
-                        explore_probe_key, materialize, verify_ok)
+from doctor_diagnose import classify_error, diagnose, fault_domain, select_targets  # noqa: E402
+from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_r4, apply_s1, build_candidates,  # noqa: E402
+                        evidence_map, explore_probe_key, materialize, verify_ok)
+import browser_probe  # noqa: E402
 from doctor_prefilter import classify as prefilter_classify, host_key  # noqa: E402
 from doctor_report import build_report  # noqa: E402
 from doctor_writeback import build_writeback_payload  # noqa: E402
@@ -616,6 +618,25 @@ def t_pipeline_paths_abs():
     assert os.path.isabs(by["prefilter"][by["prefilter"].index("--config") + 1]), by["prefilter"]
 
 
+@case("编排：发现失效可选诊断与浏览器取证参数透传且路径绝对化")
+def t_pipeline_browser_options():
+    plan = build_plan("run_b", ["diagnose", "fix", "report"], sources="sub/s.json",
+                      from_web=False,
+                      opts={"include_discover_failed": True,
+                            "browser_evidence": "sub/e.json"})
+    by = {x["step"]: x["args"] for x in plan}
+    diag, fix, rep = by["diagnose"], by["fix"], by["report"]
+    assert "--include-discover-failed" in diag, diag
+    assert os.path.isabs(diag[diag.index("--sources") + 1]), diag
+    assert "--browser-evidence" in fix and os.path.isabs(fix[fix.index("--browser-evidence") + 1]), fix
+    assert "--browser-evidence" in rep and os.path.isabs(rep[rep.index("--browser-evidence") + 1]), rep
+    # 未开启时两个开关都不出现（默认口径不变）
+    plan2 = build_plan("run_b", ["diagnose", "fix", "report"], sources="sub/s.json")
+    by2 = {x["step"]: x["args"] for x in plan2}
+    assert "--include-discover-failed" not in by2["diagnose"]
+    assert "--browser-evidence" not in by2["fix"] and "--browser-evidence" not in by2["report"]
+
+
 @case("诊断：本地化 EvaluatorException 按出错源码行判定亚型")
 def t_diag_localized():
     c1 = classify_error("EvaluatorException: 返回的值无效 (<script-48>#1)",
@@ -692,6 +713,114 @@ def t_writeback_comment_restore():
 def t_delete_payload():
     assert delete_payload(["https://a.com"]) == [{"bookSourceUrl": "https://a.com"}]
     assert delete_payload([]) == [] and delete_payload(None) == []
+
+
+@case("别名门禁端到端：probe_url_ex 先判别名再补协议，不发起网络请求")
+def t_alias_probe_end_to_end():
+    p = probe_url_ex("标签型别名源")
+    assert p["status"] == "SKIPPED_ALIAS_LABEL", p
+    assert probe_bucket(p) == "alias", probe_bucket(p)
+    p2 = probe_url_ex("http://127.0.0.1:9/x")
+    assert p2["status"] == "SKIPPED_PRIVATE_ADDRESS", p2
+
+
+@case("R4 宽松 exploreUrl 归一：严格化补丁可解析、诊断归发现阶段 rule 域")
+def t_r4_explore_json_normalize():
+    raw = "[{title:'玄幻',url:'https://a.com/list_{{page}}.html',style:{layout_flexGrow:1}},]"
+    assert strict_explore_json(raw) == \
+        '[{"title":"玄幻","url":"https://a.com/list_{{page}}.html","style":{"layout_flexGrow":1}}]'
+    assert strict_explore_json('[{"title":"a","url":"/x"}]') is None
+    src = {"bookSourceUrl": "https://a.com/", "exploreUrl": raw,
+           "searchUrl": "/s?q={{key}}"}
+    assert "exploreUrl" in apply_r4(src)
+    cands = build_candidates(src, {"error_code": "EXPLORE_URL_JSON_SYNTAX",
+                                   "subtype": "EXPLORE_JSON_INVALID", "blocked": False},
+                             only_rules=["R4"])
+    assert len(cands) == 1 and cands[0][0] == "R4_EXPLORE_JSON_NORMALIZE", cands
+    json.loads(cands[0][1]["exploreUrl"])
+    d = diagnose("︾开始解析正文页\n校验失败:Expected URL scheme 'http' or 'https' but was "
+                 "'com.google.gson.JsonSyntaxException'\n")
+    assert d["stage"] == "explore" and d["error_code"] == "EXPLORE_URL_JSON_SYNTAX", d
+    assert d["subtype"] == "EXPLORE_JSON_INVALID" and d["fault_domain"] == "rule", d
+
+
+@case("E1 扩展：仅发现失效的有效源可显式纳入诊断（默认关闭，保持 VALID 口径）")
+def t_diagnose_discover_failed_optin():
+    items = [
+        {"url": "u1", "status": "INVALID"},
+        {"url": "u2", "status": "VALID", "discover_only": True,
+         "links": {"discover_failed": True, "search": True}},
+        {"url": "u3", "status": "VALID", "links": {"discover_failed": False}},
+    ]
+    src = {"u2": {"bookSourceUrl": "u2",
+                  "exploreUrl": "榜单::https://a.com/rank?page={{page}}",
+                  "ruleSearch": {"bookList": "class.hit", "name": "a@text", "bookUrl": "a@href"}}}
+    assert select_targets(items, src) == [("u1", None)]
+    got = select_targets(items, src, include_discover_failed=True)
+    assert got == [("u1", None), ("u2", "榜单::https://a.com/rank?page=1")], got
+    cands = build_candidates(src["u2"], {"error_code": "", "stage": "explore", "blocked": False},
+                             fix_explore=True, only_rules=["E1"])
+    assert cands and cands[0][0] == "E1_EXPLORE_REUSE"
+    assert build_candidates({"bookSourceUrl": "u2", "exploreUrl": "榜单::https://a.com/rank"},
+                            {"error_code": "EMPTY_RESULT", "stage": "explore", "blocked": False},
+                            fix_explore=True, only_rules=["E1"]) == []
+
+
+@case("B1 浏览器取证：CSR 证据生成 webView 候选，非 CSR 不生成")
+def t_b1_csr_webview():
+    assert merge_url_option("https://a.com/s?q={{key}}", {"webView": True}) == \
+        'https://a.com/s?q={{key}},{"webView":true}'
+    assert merge_url_option('https://a.com/s?q={{key}},{"charset":"gbk"}', {"webView": True}) == \
+        'https://a.com/s?q={{key}},{"charset":"gbk","webView":true}'
+    assert merge_url_option("@js:return 'x'", {"webView": True}) == "@js:return 'x'"
+    src = {"bookSourceUrl": "https://a.com/", "searchUrl": "https://a.com/s?q={{key}}"}
+    ev = {"https://a.com/": {"render_kind": "csr", "target_kind": "search"}}
+    cands = build_candidates(src, {"error_code": "EMPTY_RESULT", "stage": "search",
+                                   "blocked": False}, only_rules=["B1"], browser_evidence=ev)
+    assert len(cands) == 1 and cands[0][0] == "B1_CSR_WEBVIEW", cands
+    assert '{"webView":true}' in cands[0][1]["searchUrl"]
+    assert build_candidates(src, {"error_code": "EMPTY_RESULT", "stage": "search",
+                                  "blocked": False}, only_rules=["B1"],
+                            browser_evidence={"https://a.com/": {"render_kind": "ssr_or_static",
+                                                                 "target_kind": "search"}}) == []
+    assert evidence_map({"items": [{"bookSourceUrl": "u"}]}) == {"u": {"bookSourceUrl": "u"}}
+    assert evidence_map({"by_url": {"u": {"a": 1}}}) == {"u": {"a": 1}}
+
+
+@case("基线对账：运行期指标 respondTime 不当作漂移，规则字段变更仍可检出")
+def t_baseline_diff_ignores_runtime_metric():
+    base = [{"bookSourceUrl": "u", "respondTime": 10, "ruleExplore": {"bookList": "x"}}]
+    cur = [{"bookSourceUrl": "u", "respondTime": 99, "ruleExplore": {"bookList": "x"}}]
+    assert baseline_diff(base, cur) == {"missing": [], "extra": [], "diffs": {}}, baseline_diff(base, cur)
+    cur[0]["ruleExplore"] = {"bookList": "y"}
+    d = baseline_diff(base, cur)
+    assert d["diffs"] == {"u": ["ruleExplore"]}, d
+    assert baseline_diff(base, [])["missing"] == ["u"]
+
+
+@case("第三观测点探测与目标构造：技能缺失优雅降级、按失败阶段选实测地址")
+def t_browser_probe_contract():
+    old = os.environ.get("CHROME_DEVTOOLS_SKILL_DIR")
+    try:
+        os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = "Z:/not-exist-chrome-devtools"
+        caps = browser_probe.detect_capabilities()
+        assert caps["available"] is False and caps["reasons"], caps
+    finally:
+        if old is None:
+            os.environ.pop("CHROME_DEVTOOLS_SKILL_DIR", None)
+        else:
+            os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = old
+    src = [{"bookSourceUrl": "https://a.com", "bookSourceName": "A",
+            "searchUrl": "https://a.com/s?k={{key}}&p={{page}}",
+            "exploreUrl": "榜单::/rank/{{page}}.html"}]
+    rows = [{"url": "https://a.com", "diagnosis": {"stage": "search", "blocked": False}},
+            {"url": "https://a.com", "diagnosis": {"stage": "explore", "blocked": False}},
+            {"url": "https://a.com", "diagnosis": {"stage": "search", "blocked": True}}]
+    targets = browser_probe.build_targets(src, rows, "斗罗")
+    assert targets[0]["target_kind"] == "search" and "k=%E6%96%97%E7%BD%97" in targets[0]["kind_url"]
+    assert targets[1]["target_kind"] == "explore" and targets[1]["kind_url"] == \
+        "https://a.com/rank/1.html", targets[1]
+    assert len(targets) == 2  # blocked 源跳过
 
 
 def main():
