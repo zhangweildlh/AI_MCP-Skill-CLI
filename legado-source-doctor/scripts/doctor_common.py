@@ -332,6 +332,31 @@ def state_diff(a, b):
     return [k for k in USER_STATE_FIELDS if user_state(a).get(k) != user_state(b).get(k)]
 
 
+RUNTIME_METRIC_FIELDS = ("respondTime",)
+
+
+def baseline_diff(base_items, cur_items, ignore=RUNTIME_METRIC_FIELDS):
+    """基线与实时源的全字段对账（按 bookSourceUrl 主键，默认忽略运行期自动指标）。
+
+    返回 {"missing": [...], "extra": [...], "diffs": {url: [字段名]}}。
+    respondTime 由被测系统保存时自动刷新，属运行期指标，不应当作规则/用户态漂移。
+    """
+    ig = set(ignore or ())
+    base_map = {str(s.get("bookSourceUrl")): s for s in (base_items or []) if isinstance(s, dict)}
+    cur_map = {str(s.get("bookSourceUrl")): s for s in (cur_items or []) if isinstance(s, dict)}
+    missing = sorted(u for u in base_map if u not in cur_map)
+    extra = sorted(u for u in cur_map if u not in base_map)
+    diffs = {}
+    for u, b in base_map.items():
+        t = cur_map.get(u)
+        if t is None:
+            continue
+        changed = sorted(k for k in (set(b) | set(t)) if k not in ig and b.get(k) != t.get(k))
+        if changed:
+            diffs[u] = changed
+    return {"missing": missing, "extra": extra, "diffs": diffs}
+
+
 # ---------------------------------------------------------------- 失效口径
 
 def judge_source_status(links):
@@ -631,6 +656,34 @@ def lenient_json_used(raw):
         return isinstance(_lenient_json_loads(text), (list, dict))
 
 
+def strict_explore_json(raw):
+    """把宽松 JSON 形态的 exploreUrl 归一为严格 JSON 字符串（R4 补丁用）。
+
+    仅当原文非严格 JSON 且宽松解析成功时返回规范化字符串；无需或无法归一返回 None。
+    真机 App 的 Gson 不接受单引号/无引号键/尾逗号，故宽松形态须先归一才能过真机。
+    """
+    text = str(raw or "").strip()
+    if not text or text[0] not in "[{":
+        return None
+    try:
+        json.loads(text)
+        return None
+    except Exception:
+        pass
+    data = _lenient_json_loads(text)
+    if data is None:
+        return None
+    try:
+        out = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        return None
+    try:
+        json.loads(out)
+    except Exception:
+        return None
+    return out
+
+
 _PAGE_TOKEN_RE = re.compile(
     r"\s*(?:(\d+(?:\.\d+)?)|('(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\")"
     r"|([A-Za-z_]\w*)|(==|!=|>=|<=|[+\-*/()?:<>]))")
@@ -794,6 +847,31 @@ def page_one_url(url):
     return _fill_page_one(_ANGLE_TPL_RE.sub(angle_repl, text))
 
 
+def merge_url_option(url, opts):
+    """给 Legado URL 追加/合并 JSON 选项（如 {"webView":true}）；脚本/模板/非 URL 返回原串。
+
+    兼容已有尾随选项（url,{"charset":"gbk"}）：合并为单个严格 JSON 对象，避免叠加多个选项块。
+    """
+    u = str(url or "").strip()
+    if not u or not isinstance(opts, dict) or u.startswith(("@js:", "<js>", "{{")):
+        return u
+    idx = u.rfind(",{")
+    if idx > 0:
+        head, tail = u[:idx], u[idx + 1:]
+        obj = None
+        try:
+            obj = json.loads(tail)
+        except Exception:
+            obj = _lenient_json_loads(tail)
+        if isinstance(obj, dict):
+            merged = dict(obj)
+            merged.update(opts)
+            return head + "," + json.dumps(merged, ensure_ascii=False, separators=(",", ":"))
+    if u.startswith(("http://", "https://", "/")):
+        return u + "," + json.dumps(opts, ensure_ascii=False, separators=(",", ":"))
+    return u
+
+
 def rank_explore_entry(entry):
     """发现入口排序键：接口/静态资源靠后，像列表页的入口优先；同档保原序。"""
     title, url = entry
@@ -840,6 +918,25 @@ def parse_explore_entries(raw):
         if u:
             out.append((t.strip(), u))
     return out
+
+
+def explore_probe_key(src):
+    """构造发现链路的 debug_source key（标题::首个可用入口，page=1 求值、列表页优先）。"""
+    src = src or {}
+    entries = parse_explore_entries(src.get("exploreUrl"))
+    base_host = host_of_url(src.get("bookSourceUrl"))
+    ranked = []
+    for idx, item in enumerate(entries):
+        u = page_one_url(item[1])
+        if u.startswith("/") and not u.startswith("//") and base_host:
+            u = base_host + u
+        if u.startswith(("http://", "https://")):
+            ranked.append((rank_explore_entry(item), idx, item[0], u))
+    if not ranked:
+        return ""
+    ranked.sort(key=lambda x: (x[0], x[1]))
+    _, _, title, u = ranked[0]
+    return "%s::%s" % (title, u)
 
 
 def probe_bucket(probe):
@@ -897,16 +994,18 @@ def probe_url_ex(url, timeout=10, ua="Mozilla/5.0 (Linux; Android 13)"):
     状态口径与 probe_url 一致（HTTP_xxx / CONN_FAIL_xxx / SKIPPED_PRIVATE_ADDRESS），
     另追加 waf_marker（命中挑战页标记时非空）与 charset_hint（GBK 等非 UTF-8 提示）。
     """
-    clean = str(url).split("#")[0].strip()
+    raw = str(url).split("#")[0].strip()
+    # 别名/标签判定必须先于协议补全，否则补成 http:// 后 is_alias_source_url 恒为 False
+    if is_alias_source_url(raw):
+        return {"url": raw, "status": "SKIPPED_ALIAS_LABEL", "code": None,
+                "waf_marker": None, "charset_hint": ""}
+    clean = raw
     if not clean.startswith("http"):
         clean = "http://" + clean
     parts = urllib.parse.urlsplit(clean)
     host = parts.hostname or ""
     if is_blocked_host(host):
         return {"url": clean, "status": "SKIPPED_PRIVATE_ADDRESS", "code": None,
-                "waf_marker": None, "charset_hint": ""}
-    if is_alias_source_url(clean):
-        return {"url": clean, "status": "SKIPPED_ALIAS_LABEL", "code": None,
                 "waf_marker": None, "charset_hint": ""}
     clean = urllib.parse.urlunsplit((
         parts.scheme, parts.netloc,

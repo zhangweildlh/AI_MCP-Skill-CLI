@@ -93,7 +93,29 @@ python doctor_check.py --in run/prefilter.json --lint-in run/lint.json --out run
 
 ```bash
 python doctor_diagnose.py --in run/check_result.json --out run/diagnose.json
+# 可选：把「仅发现失效但四链路正常」的有效源也按发现阶段诊断（默认不改 VALID 口径）
+python doctor_diagnose.py --in run/check_result.json --sources sources.json \
+    --include-discover-failed --out run/diagnose_discover.json
 ```
+
+### 2.4.1 可选第三观测点（浏览器取证）
+
+外部浏览器技能独立存在，本技能以零耦合方式编排、只消费其产物；首次调用先探测一次，
+技能未安装或无有头浏览器时打印 `BROWSER_PROBE_UNAVAILABLE` 并优雅降级（退出码 0）：
+
+```bash
+python browser_probe.py --mode detect
+python browser_probe.py --mode drive --sources sources.json --diagnose run/diagnose.json \
+    --keyword 测试 --out run/browser_probe
+python browser_probe.py --mode consume --out run/browser_probe
+```
+
+- `detect`：探测外部技能安装位置（约定位置，可由环境变量 `CHROME_DEVTOOLS_SKILL_DIR` 覆盖）、
+  CLI 入口与有头浏览器调试端口（端口探不到时以外部技能 CLI 真值实测裁决）。
+- `drive`：跳过 `blocked` 源；搜索阶段源实测搜索地址，其余源实测首个发现入口；
+  产物 `<out>/<slug>.json` 与 `manifest.json`（渲染 DOM 链接数、DOM 容器、原始响应锚点数）。
+- `consume`：归一为 `<out>/browser_evidence.json`（`items` + `by_url`），只作证据与候选来源，
+  **不判定有效/失效**；用于 `doctor_fix.py --browser-evidence` 的 CSR→`webView` 候选与报告展示。
 
 ### 2.5 步五 自动精修
 
@@ -109,11 +131,18 @@ python doctor_fix.py --in run/diagnose.json --sources sources.json --out run/fix
 若给出 `◇书籍总数` 与 `◇目录总数`，还须满足书籍总数 > 0、章节数 > 1；每源最多 `max_fix_rounds` 个候选。
 
 候选生成按诊断结果分派：`R1`（NULL_ACCESS 且源码行含 `.match(`）、`R2`（JSON_SYNTAX 且涉及 `JSON.parse`）、
-`R3`（REGEX_DIV_TYPO）、`S1`（搜索阶段 EMPTY_RESULT，按「相对地址补全 → charset 变体 → 常见搜索路径」给出多变体）。
+`R3`（REGEX_DIV_TYPO）、`R4`（`EXPLORE_URL_JSON_SYNTAX`：宽松 JSON `exploreUrl` 归一为严格 JSON，按 `标题::入口` 复验）、
+`S1`（搜索阶段 EMPTY_RESULT，按「相对地址补全 → charset 变体 → 常见搜索路径」给出多变体）、
+`B1`（浏览器取证 `render_kind=csr` 且目标为搜索页时，为 `searchUrl` 合并 `{"webView":true}`）。
 常用开关：`--only-rules R1,R2` 限定规则；`--select <url子串>` 聚焦少量源；`--limit N`；`--dry-run` 只落候选不推真机；
-`--resume` 跳过输出中已成功的源；配置 `search_probe=true` 时先 HTTP 探测候选搜索地址再推送。
+`--resume` 跳过输出中已成功的源；`--browser-evidence <browser_evidence.json>` 消费第三观测点证据；
+配置 `search_probe=true` 时先 HTTP 探测候选搜索地址再推送。
 
 发现规则缺失不进入本步（按 `SKILL.md` 第 3 节口径仍属有效书源）；加 `--fix-explore` 时才尝试结构补全，且补全结果同样要过四链路硬门。
+
+测试过程纪律（非代码可修项，前轮实测暴露）：夹具只破坏目标阶段，前置链路须使用宿主原生可用规则；
+回收测试源只按基线主键白名单删除（写回会改分组标签，禁止按标签清理）；对账须以晚于并行写入的
+最新权威快照为准，并忽略 `respondTime` 等运行期自动指标（`baseline_diff`）。
 
 ### 2.6 步六 回写与报告
 

@@ -18,8 +18,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor_common import dump_json, load_json, note  # noqa: E402
 
 
-def build_report(items, diag_items, fixed):
+def build_report(items, diag_items, fixed, browser_evidence=None):
     diag_map = {x["url"]: x.get("diagnosis", {}) for x in diag_items}
+    ev_items = browser_evidence.get("items", []) if isinstance(browser_evidence, dict) else (browser_evidence or [])
+    ev_items = [x for x in ev_items if isinstance(x, dict)]
     total = len(items)
     valid = [x for x in items if x.get("status") == "VALID"]
     invalid = [x for x in items if x.get("status") == "INVALID"]
@@ -93,6 +95,8 @@ def build_report(items, diag_items, fixed):
         "prefilter_dist": dict(Counter(x.get("prefilter_class") for x in items)),
         "fix_rule_dist": dict(Counter(v.get("rule") for v in fixed.values())),
         "evidence": evidence,
+        "browser_evidence_total": len(ev_items),
+        "browser_render_dist": dict(Counter(x.get("render_kind") for x in ev_items if x.get("render_kind"))),
     }
 
 
@@ -127,6 +131,12 @@ def render_md(rep):
         lines += ["", "## 未修复项分布（阶段/错误码）", "", "| 分类 | 数量 |", "|---|---:|"]
         for k, v in rep["unfixed_by_code"].items():
             lines.append("| %s | %d |" % (k, v))
+    if rep.get("browser_evidence_total"):
+        lines += ["", "## 第三观测点取证（浏览器）", "",
+                  "| 渲染类型 | 数量 |", "|---|---:|"]
+        for k, v in rep.get("browser_render_dist", {}).items():
+            lines.append("| %s | %d |" % (k, v))
+        lines.append("| 合计 | %d |" % rep["browser_evidence_total"])
     return "\n".join(lines) + "\n"
 
 
@@ -136,6 +146,8 @@ def main():
     p.add_argument("--check", required=True)
     p.add_argument("--diagnose", default="")
     p.add_argument("--fix", default="")
+    p.add_argument("--browser-evidence", default="",
+                   help="浏览器取证产物 JSON（browser_evidence.json；可选）")
     p.add_argument("--out", required=True)
     p.add_argument("--md", default="")
     args = p.parse_args()
@@ -144,8 +156,10 @@ def main():
     chk = load_json(args.check)
     diag = load_json(args.diagnose) if args.diagnose and os.path.isfile(args.diagnose) else {"items": []}
     fix = load_json(args.fix) if args.fix and os.path.isfile(args.fix) else {"fixed": {}, "attempts": []}
+    ev = load_json(args.browser_evidence) if args.browser_evidence and os.path.isfile(args.browser_evidence) else None
 
-    report = build_report(chk.get("items", []), diag.get("items", []), fix.get("fixed", {}))
+    report = build_report(chk.get("items", []), diag.get("items", []), fix.get("fixed", {}),
+                          browser_evidence=ev)
     dump_json(report, args.out)
     if args.md:
         with open(args.md, "w", encoding="utf-8") as f:
