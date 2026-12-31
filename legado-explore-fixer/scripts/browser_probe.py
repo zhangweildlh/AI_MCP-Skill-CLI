@@ -157,6 +157,20 @@ def _parse_selected_page_id(text):
     return None
 
 
+def _list_page_ids(cli):
+    """list_pages 并返回全部页面 id（用于 new_page 后识别新开页）。"""
+    try:
+        text = cli.call("list_pages")
+    except Exception:
+        return []
+    ids = []
+    for ln in (text or "").splitlines():
+        mm = re.match(r"^\s*(\d+):\s+", ln)
+        if mm:
+            ids.append(int(mm.group(1)))
+    return ids
+
+
 # 页面上下文取证求值体：渲染 DOM 统计 + 原始响应特征（CSR 判定）+ 渲染 HTML 片段
 _PROBE_JS = r"""async () => {
   const links = [...document.querySelectorAll('a[href]')];
@@ -232,13 +246,21 @@ def drive(cli, targets, out_dir, html_limit=90000):
                "kind_url": t.get("kind_url", ""), "fmt": t.get("fmt", ""), "error": ""}
         page_id = None
         try:
-            # 宿主 CLI 契约（实测确认）：new_page/evaluate_script/close_page 的主参数
-            # 均为**位置参数**（--url/--function/--page-id 是 MCP 工具 schema 的属性名，
-            # 不是 CLI 旗标）；evaluate_script 返回以 ```json 围栏内联输出，不走 --filePath
-            # （受 daemon 工作区根约束，跨目录落盘必然 FileNotFoundError）。
+            # 宿主 CLI 契约（实测确认）：new_page/evaluate_script/close_page/select_page
+            # 的主参数均为**位置参数**（--url/--function/--page-id 是 MCP 工具 schema 的
+            # 属性名，不是 CLI 旗标）；evaluate_script 返回以 ```json 围栏内联输出，
+            # 不走 --filePath（受 daemon 工作区根约束，跨目录落盘必然 FileNotFoundError）。
+            # 页面锚定（实测确认）：daemon 的 selected 页在多次 cli 调用间会滞后一拍
+            # （evaluate 落到上一次 new_page 的页），故 new_page 后必须 list_pages
+            # 解析新页 id 并显式 select_page 锚定，再求值。
+            before = _list_page_ids(cli)
             out = cli.call("new_page", t["kind_url"], "--timeout", "25000")
-            page_id = _parse_selected_page_id(out)
             time.sleep(1.5)
+            ids = _list_page_ids(cli)
+            fresh = [i for i in ids if i not in before]
+            page_id = fresh[-1] if fresh else _parse_selected_page_id(out)
+            if page_id is not None:
+                cli.call("select_page", str(page_id))
             body = cli.call("evaluate_script", _PROBE_JS)
             payload = _extract_cli_json(body)
             try:
