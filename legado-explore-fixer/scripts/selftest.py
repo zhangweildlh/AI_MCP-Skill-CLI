@@ -350,6 +350,13 @@ def _env_endpoint():
     finally:
         os.environ.pop("LEGADO_MCP_URL", None)
         os.environ.pop("LEGADO_MCP_TOKEN", None)
+    # Authorization 规范化：空值原样、裸令牌补 Bearer、已带前缀不重复（App 端要求 Bearer <token>）
+    from mcp_client import normalize_auth
+    assert normalize_auth("") == "", repr(normalize_auth(""))
+    assert normalize_auth(None) == "", repr(normalize_auth(None))
+    assert normalize_auth("unit-token") == "Bearer unit-token", repr(normalize_auth("unit-token"))
+    assert normalize_auth("Bearer unit-token") == "Bearer unit-token"
+    assert normalize_auth("bearer unit-token") == "bearer unit-token"
 
 
 def _env_web():

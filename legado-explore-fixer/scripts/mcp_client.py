@@ -55,13 +55,24 @@ def load_endpoint(cfg=None, group="legado"):
     return node["url"], node.get("headers", {}).get("Authorization", "")
 
 
+def normalize_auth(auth):
+    """Authorization 规范化：空值原样；无 Bearer 前缀时补 Bearer（App 端要求 Bearer <token>）。
+
+    桥接配置文件里若已写全 "Bearer x" 则保持不变；环境变量直供的裸令牌在此统一补前缀。
+    """
+    auth = auth or ""
+    if auth and not auth.lower().startswith("bearer "):
+        return "Bearer " + auth
+    return auth
+
+
 class MCP:
     def __init__(self, cfg=_default_cfg(), group="legado"):
         self.url, auth = load_endpoint(cfg, group)
         self.headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
-            "Authorization": auth,
+            "Authorization": normalize_auth(auth),
         }
         self.sid = None
         self.id = 0
