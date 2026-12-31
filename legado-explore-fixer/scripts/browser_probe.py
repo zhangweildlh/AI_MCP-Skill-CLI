@@ -72,8 +72,27 @@ def _detect_debug_port(skill_dir):
     return 0
 
 
+def _cli_truth_probe(node, cli_run):
+    """浏览器可用性真值探测：宿主 CLI list_pages（其内部 ensure 浏览器运行）。
+
+    urllib 端口探测偶发误判（DevTools /json 瞬时无响应而编排实测 reuse 成功），
+    端口探不到时以此作最终裁决；成功返回 True。
+    """
+    try:
+        proc = subprocess.run([node, cli_run, "list_pages"], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=90)
+        return proc.returncode == 0 and "Pages" in (proc.stdout or "")
+    except Exception:
+        return False
+
+
 def detect_capabilities():
-    """返回 {"available": bool, "reasons": [...], "skill_dir", "cli_run", "node", "port"}。"""
+    """返回 {"available": bool, "reasons": [...], "skill_dir", "cli_run", "node", "port"}。
+
+    浏览器可用性探测以「宿主 CLI 真值实测」为准：urllib 端口探测偶发误判
+    （DevTools /json 瞬时无响应而编排实测 reuse 成功），端口探不到时降级为
+    真值探测（_cli_truth_probe）。
+    """
     reasons = []
     skill_dir = skill_root()
     if not skill_dir:
@@ -91,8 +110,11 @@ def detect_capabilities():
     if not node:
         reasons.append("本机不可用 node（浏览器技能编排依赖 Node 运行时）")
     port = _detect_debug_port(skill_dir) if skill_dir else 0
+    if not port and cli_run and node and _cli_truth_probe(node, cli_run):
+        note("端口探测未命中，宿主 CLI 实测浏览器可用（真值探测裁决）")
+        port = -1  # 可用但端口由宿主编排自管
     if not port:
-        reasons.append("无可连接的有头浏览器调试端口（9222-9240 均无响应）")
+        reasons.append("无可连接的有头浏览器调试端口（9222-9240 均无响应，宿主编排实测亦不可用）")
     return {"available": not reasons, "reasons": reasons, "skill_dir": skill_dir,
             "cli_run": cli_run, "node": node, "port": port}
 
@@ -108,13 +130,22 @@ class BrowserCli(object):
         self.timeout = timeout
 
     def call(self, tool, *args):
-        proc = subprocess.run([self.node, self.cli_run, tool, *args],
-                              capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=self.timeout)
-        out = (proc.stdout or "")
-        if proc.returncode != 0 and not out.strip():
-            raise RuntimeError((proc.stderr or "cli 失败")[:200])
-        return out
+        """调用宿主 CLI 工具；编排启动窗口的瞬态失败（如 FileNotFoundError）重试一次。"""
+        last = None
+        for attempt in range(2):
+            try:
+                proc = subprocess.run([self.node, self.cli_run, tool, *args],
+                                      capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", timeout=self.timeout)
+                out = (proc.stdout or "")
+                if proc.returncode != 0 and not out.strip():
+                    raise RuntimeError((proc.stderr or "cli 失败")[:200])
+                return out
+            except FileNotFoundError as e:
+                # 宿主 CLI 内部启动浏览器编排的启动窗口瞬态：重试一次
+                last = e
+                time.sleep(1.5)
+        raise last
 
 
 def _parse_selected_page_id(text):
