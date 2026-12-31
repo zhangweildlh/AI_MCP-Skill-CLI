@@ -1053,6 +1053,32 @@ async function main() {
     return all;
   }
 
+  // 2026-12-31 修复（隔离区补入反复触发 ima 403「请求频率超限」）：
+  //   ingestQuarantine 对每个文件都全量分页拉取 KB 列表（去重 1 次 + 复验 1 次），
+  //   77 件即 150+ 次 get_knowledge_list → 很快限流，表现为「每轮只补进几篇、要手工冷却循环」。
+  //   现：① 单次 run 内缓存 KB 列表（首次拉取；成功入库后以复验结果刷新缓存，去重不再额外请求）；
+  //       ② 命中限流（403 / 200001 频率超限）时指数退避重试（1.5s → 3s → 6s）。
+  // 复用顶层 sleep（审计意见：原 sleepMs 与顶层 const sleep 重复定义）
+  function isRateLimitError(e) {
+    const s = String(e && e.message ? e.message : e);
+    return /频率超限|\b200001\b|HTTP 403|rate.?limit/i.test(s);
+  }
+  // 通用限流重试包装（审计意见：原 imaCallRetry/listAllKbRetry 两个重试循环结构重复，抽为一处）
+  async function withRateLimitRetry(fn, attempts = 4) {
+    let lastErr;
+    for (let i = 0; i < attempts; i++) {
+      try { return await fn(); }
+      catch (e) {
+        lastErr = e;
+        if (!isRateLimitError(e) || i === attempts - 1) throw e;
+        await sleep(1500 * Math.pow(2, i));
+      }
+    }
+    throw lastErr;
+  }
+  const imaCallRetry = (apiPath, body, attempts = 4) => withRateLimitRetry(() => imaCall(apiPath, body), attempts);
+  const listAllKbRetry = (kbId, folderId, attempts = 4) => withRateLimitRetry(() => listAllKb(kbId, folderId), attempts);
+
   // 隔离区补入模式（定向续跑③）：消费 failed_quarantine/ 下未入库的 .md，直接补入库而非重搜。
   async function ingestQuarantine() {
     if (!opt.kbId || !opt.folderId) { console.error('[错误] --ingest-quarantine 需要 --kb-id 与 --folder-id 才能关联到目标子目录。'); process.exit(1); }
@@ -1069,6 +1095,7 @@ async function main() {
     //   闸 2：无本卡进度记录的（他卡残留/孤立文件）→ 跳过，绝不触发 shouldReingest 误入本卡。
     const ownPrefix = opt.card ? safeFile(opt.card) + '__' : null;
     const stat = { attempted: 0, ingested: 0, skipped: 0, failed: 0, admittedOrphans: 0, skippedOtherCard: 0, skippedNoProgress: 0, skippedGate: 0 };
+    let kbCache = null; // 见上方 2026-12-31 修复：单次 run 内 KB 列表缓存，避免逐篇全量拉取触发 403 限流
     for (const f of files) {
       const fp = path.join(quarantine, f);
       // 闸 1：带前缀但非本卡 → 跨卡残留，直接跳过
@@ -1105,8 +1132,8 @@ async function main() {
       // KB 去重：已存在则不重入，直接标 ingested 并移除隔离（全量分页，避免 >50 篇漏判）
       let kbHit = null;
       try {
-        const entries = await listAllKb(opt.kbId, opt.folderId);
-        kbHit = entries.find((x) => dedupKey(x.title) === dedupKey(title)) || null;
+        if (!kbCache) kbCache = await listAllKbRetry(opt.kbId, opt.folderId);
+        kbHit = kbCache.find((x) => dedupKey(x.title) === dedupKey(title)) || null;
       } catch (e) { console.log('[KB] 读取现有条目失败（继续，入库时复验）：' + e.message); }
       if (kbHit) {
         state('mark-ingested', markIngestedArgs(kbHit.media_id, title), true);
@@ -1116,15 +1143,16 @@ async function main() {
         continue;
       }
       try {
-        const imp = await imaCall('openapi/note/v1/import_doc', { content_format: 1, content: raw });
+        const imp = await imaCallRetry('openapi/note/v1/import_doc', { content_format: 1, content: raw });
         const noteId = imp.data?.note_id || imp.data?.noteId;
         if (!noteId) throw new Error('import_doc 未返回 note_id：' + JSON.stringify(imp).slice(0, 200));
-        const add = await imaCall('openapi/wiki/v1/add_knowledge', {
+        const add = await imaCallRetry('openapi/wiki/v1/add_knowledge', {
           media_type: 11, note_info: { content_id: String(noteId) }, title: title + '.md',
           knowledge_base_id: opt.kbId, folder_id: opt.folderId,
         });
         const mediaId = add.data?.media_id || add.data?.knowledge_id || add.data?.id;
-        const vl = await listAllKb(opt.kbId, opt.folderId);
+        const vl = await listAllKbRetry(opt.kbId, opt.folderId);
+        kbCache = vl; // 复验结果同时刷新缓存：后续篇目去重不再重复拉取
         const hit = vl.find((x) => String(x.media_id) === String(mediaId));
         if (!hit) throw new Error('复验未命中：media_id 不在目标子目录');
         if (Number(hit.media_type) !== 11) throw new Error('复验 media_type=' + hit.media_type + ' 非笔记(11)');
@@ -1134,6 +1162,7 @@ async function main() {
         console.log(`[补入] ✅ ${title.slice(0, 40)}`);
       } catch (e) {
         stat.failed++;
+        kbCache = null; // 审计意见：失败路径可能已半成功（import 成功、add 失败）→ 失效缓存，避免后续去重误用旧列表
         state('mark-failed', ['--card', opt.card, '--title', title, '--reason', '隔离区补入失败:' + e.message], true);
         console.log(`[仍失败] ${e.message} | ${title.slice(0, 30)}`);
       }
@@ -1236,10 +1265,10 @@ async function main() {
       }
       // ⑦ 入库（笔记模式）：ingestText 含可见证据行，import_doc 不会剥离普通文本故 KB 内可反查。
       try {
-        const imp = await imaCall('openapi/note/v1/import_doc', { content_format: 1, content: ingestText });
+        const imp = await imaCallRetry('openapi/note/v1/import_doc', { content_format: 1, content: ingestText });
         const noteId = imp.data?.note_id || imp.data?.noteId;
         if (!noteId) throw new Error('import_doc 未返回 note_id：' + JSON.stringify(imp).slice(0, 200));
-        const add = await imaCall('openapi/wiki/v1/add_knowledge', {
+        const add = await imaCallRetry('openapi/wiki/v1/add_knowledge', {
           media_type: 11,
           note_info: { content_id: String(noteId) },
           title: title + '.md',
@@ -1247,7 +1276,7 @@ async function main() {
           folder_id: opt.folderId,
         });
         const mediaId = add.data?.media_id || add.data?.knowledge_id || add.data?.id;
-        const vl = await listAllKb(opt.kbId, opt.folderId);
+        const vl = await listAllKbRetry(opt.kbId, opt.folderId);
         const hit = vl.find((x) => String(x.media_id) === String(mediaId));
         if (!hit) throw new Error('复验未命中：media_id 不在目标子目录');
         if (Number(hit.media_type) !== 11) throw new Error('复验 media_type=' + hit.media_type + ' 非笔记(11)');

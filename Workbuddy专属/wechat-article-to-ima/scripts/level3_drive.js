@@ -29,7 +29,13 @@ const PORT = arg('--port', '9223');
 const KB = arg('--kb-id', '');
 const FOLDER_NAME = arg('--folder-name', '');
 const BATCH = Number(arg('--batch', '10'));
-const MAX_ROUNDS = Number(arg('--max-rounds', '20'));
+// 2026-12-31 修复：原默认 20 轮 × batch 10 = 单次最多 200 篇，200+ 篇批次（实测 216 篇）
+// 必然在「达到 --max-rounds 上限，正常暂停」处中断、需人工再跑一轮才清空。
+// 现默认 0 = 不设硬上限（直到 stub 清零）；仍支持显式 --max-rounds N 限制轮次。
+const MAX_ROUNDS_RAW = Number(arg('--max-rounds', '0'));
+// 审计意见：--max-rounds 缺值/非数字时 Number(...)=NaN，原 `MAX_ROUNDS > 0` 为 false 静默按「不限」跑；
+// 显式归一为 0（不限），避免 NaN 语义漂移。
+const MAX_ROUNDS = Number.isFinite(MAX_ROUNDS_RAW) && MAX_ROUNDS_RAW > 0 ? MAX_ROUNDS_RAW : 0;
 const ROUNDS = Number(arg('--rounds', '0')); // 0 = 跑到清空或无进展
 const DIRECT = process.argv.includes('--direct'); // 搜狗 link 被限流时改用 stub.candidates 的 mp 真实直链
 const LOG = path.join(WS, 'l3_drive.log');
@@ -97,7 +103,7 @@ function retireAll() {
 }
 
 function main() {
-  if (!KB || !FOLDER_NAME) { log('用法：node level3_drive.js --ws <工区> --card A --kb-id K --folder-name <ima子目录名> [--port 9223] [--batch 10] [--max-rounds 20] [--rounds N] [--direct]'); process.exit(2); }
+  if (!KB || !FOLDER_NAME) { log('用法：node level3_drive.js --ws <工区> --card A --kb-id K --folder-name <ima子目录名> [--port 9223] [--batch 10] [--max-rounds 0] [--rounds N] [--direct]'); process.exit(2); }
   // P2 修复：log()/detail() 均为 append，启动时若用 writeFileSync 会清空历史逐篇回交明细，
   // 导致断点续跑的可追溯链断裂。改为 append + 前导空行分隔每次启动会话。
   fs.appendFileSync(LOG, `\n===== level3_drive 启动 ${new Date().toISOString()} =====\n`, 'utf8');
@@ -106,14 +112,14 @@ function main() {
   const cleaned = reconcileRetry();
   log(`[对账] 清理陈旧重试条目 ${cleaned} 个（B1）`);
   checkpoint('start', 0, stubs().length, '续跑守护启动');
-  log(`[配置] ws=${WS} card=${CARD} port=${PORT} batch=${BATCH} maxRounds=${MAX_ROUNDS} rounds=${ROUNDS || '直到清空'} mode=${DIRECT ? 'direct(mp真实直链)' : 'sogou(中转链)'}`);
+  log(`[配置] ws=${WS} card=${CARD} port=${PORT} batch=${BATCH} maxRounds=${MAX_ROUNDS || '不限'} rounds=${ROUNDS || '直到清空'} mode=${DIRECT ? 'direct(mp真实直链)' : 'sogou(中转链)'}`);
 
-  let round = 0, totIng = 0, totRet = 0;
+  let round = 0, totIng = 0, totRet = 0, stagnant = 0;
   while (true) {
     const before = stubs().length;
     if (before === 0) { log('\n✅ 所有本卡文件已清空'); checkpoint('done', round, 0, '全部回交并消费完成'); break; }
     if (ROUNDS > 0 && round >= ROUNDS) { log('\n达到指定 --rounds 上限，正常暂停'); checkpoint('paused', round, before, 'rounds 上限'); break; }
-    if (round >= MAX_ROUNDS) { log('\n达到 --max-rounds 上限，正常暂停'); checkpoint('paused', round, before, 'max-rounds 上限'); break; }
+    if (MAX_ROUNDS > 0 && round >= MAX_ROUNDS) { log('\n达到 --max-rounds 上限，正常暂停'); checkpoint('paused', round, before, 'max-rounds 上限'); break; }
     round++;
     log(`\n===== 第 ${round} 轮 | 起始 stub=${before} =====`);
 
@@ -127,7 +133,7 @@ function main() {
 
     // ② 退役删除页
     const ret = retireAll(); totRet += ret;
-    log(`[2] 退役已删除页：${ret}`);
+    log(`[2] 退役无正文/失效页：${ret}`);
 
     // ③ 独立取证门禁
     const v = run(PIPE, ['--workspace', WS, '--card', CARD, '--verify-batch', '--batch-id', 'default', '--json']);
@@ -151,6 +157,9 @@ function main() {
     const after = stubs().length;
     log(`[6] 本轮后 stub=${after}（减少 ${before - after}）`);
     if (after >= before && (vj.pending || 0) === 0) { log('⚠️ 本轮无进展，停机（疑似反爬限流或全部为待诊断条目）'); checkpoint('stalled', round, after, '无进展且批次无 pending'); break; }
+    // 审计意见：默认不限轮次后需补自动护栏——连续 3 轮 stub 不减少即停机，防止空转。
+    if (after >= before) stagnant++; else stagnant = 0;
+    if (stagnant >= 3) { log('⚠️ 连续 3 轮无进展，停机（轮次护栏）'); checkpoint('stalled', round, after, '连续 3 轮无进展'); break; }
     checkpoint('round', round, after, `本轮减少 ${before - after}，批次 pending=${vj.pending || 0}`);
   }
   log(`\n===== 汇总：轮数=${round} 累计入库=${totIng} 累计退役=${totRet} 剩余 stub=${stubs().length} =====`);
