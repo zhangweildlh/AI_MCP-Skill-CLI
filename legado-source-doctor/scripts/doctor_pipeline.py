@@ -35,6 +35,14 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
       report:    （无外部参数）
     """
     o = dict(opts or {})
+
+    def _abs(path):
+        return os.path.abspath(path) if path and not os.path.isabs(path) else path
+
+    sources = _abs(sources)
+    for _k in ("config", "baseline"):
+        if o.get(_k):
+            o[_k] = _abs(o[_k])
     rd = os.path.abspath(run_dir)
 
     def p(name):

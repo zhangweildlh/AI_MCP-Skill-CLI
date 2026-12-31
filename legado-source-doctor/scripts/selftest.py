@@ -19,7 +19,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor_common import (build_payload, copy_path, detect_waf, host_of_url,  # noqa: E402
                            is_blocked_host, judge_source_status, probe_services, probe_url,
-                           set_path, state_diff)
+                           set_path, sniff_charset, state_diff)
 from doctor_lint import lint_source  # noqa: E402
 from doctor_check import build_rows, links_from_reason, parse_summary  # noqa: E402
 from doctor_diagnose import classify_error, diagnose  # noqa: E402
@@ -430,9 +430,63 @@ def t_pipeline_plan():
     fix = next(x for x in plan if x["step"] == "fix")
     assert "--from-web" in fix["args"] and "--only-rules" in fix["args"], fix
     wb = next(x for x in plan if x["step"] == "writeback")
-    assert "--baseline" in wb["args"] and "b.json" in wb["args"], wb
+    assert "--baseline" in wb["args"] and any(str(a).endswith("b.json") for a in wb["args"]), wb
     rep = next(x for x in plan if x["step"] == "report")
     assert "--md" in rep["args"], rep
+
+
+@case("字符集嗅探：GBK 页面按字节头给出提示，UTF-8 与无法判定分别处理")
+def t_sniff_charset():
+    assert sniff_charset(b'<meta charset="gbk">', "text/html") == "gbk"
+    assert sniff_charset(b"<html>...", "text/html; charset=GB2312") == "gbk"
+    assert sniff_charset(b"<html>hello", "text/html; charset=utf-8") == "utf-8"
+    assert sniff_charset(b"<html>hello", "text/html") == ""
+
+
+@case("编排：相对 sources/baseline/config 路径被绝对化（子进程 cwd 不同也能用）")
+def t_pipeline_paths_abs():
+    plan = build_plan("run_y", ["prefilter", "fix", "writeback"], sources="sub/s.json", from_web=False,
+                      opts={"baseline": "sub/b.json", "config": "sub/c.json"})
+    by = {x["step"]: x["args"] for x in plan}
+    assert os.path.isabs(by["prefilter"][by["prefilter"].index("--in") + 1]), by["prefilter"]
+    assert os.path.isabs(by["fix"][by["fix"].index("--sources") + 1]), by["fix"]
+    assert os.path.isabs(by["writeback"][by["writeback"].index("--baseline") + 1]), by["writeback"]
+    assert os.path.isabs(by["prefilter"][by["prefilter"].index("--config") + 1]), by["prefilter"]
+
+
+@case("诊断：本地化 EvaluatorException 按出错源码行判定亚型")
+def t_diag_localized():
+    c1 = classify_error("EvaluatorException: 返回的值无效 (<script-48>#1)",
+                        '→ 1 │ var g = "book7".match(/z(\\d+)/)[1];')
+    assert c1 == ("JS_ECMASCRIPT", "NULL_ACCESS"), c1
+    c2 = classify_error("EvaluatorException: 返回的值无效 (<script-49>#1)",
+                        '→ 1 │ var d = JSON.parse(\'{"a":1,}\');')
+    assert c2 == ("JS_ECMASCRIPT", "JSON_SYNTAX"), c2
+    c3 = classify_error("EvaluatorException: 语法错误 (<script-50>#1)",
+                        "→ 1 │ var z = Math.floor(/100);")
+    assert c3 == ("OTHER_EXCEPTION", "REGEX_DIV_TYPO"), c3
+    c4 = classify_error("EvaluatorException: 其它异常", "→ 1 │ var x = 1;")
+    assert c4 == ("OTHER_EXCEPTION", "GENERIC"), c4
+
+
+@case("精修候选：按亚型分派 R1/R2/R3（错误码文案变化不阻断）")
+def t_fix_candidates_localized():
+    src = {"bookSourceUrl": "https://x.com", "searchUrl": "@js:var g = 'a'.match(/z/)[1];",
+           "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    c1 = build_candidates(src, {"error_code": "JS_ECMASCRIPT", "subtype": "NULL_ACCESS",
+                                "error_detail": "返回的值无效",
+                                "source_line": "var g = 'a'.match(/z/)[1];"})
+    assert any(t.startswith("R1") for t, _ in c1), c1
+    src2 = {"bookSourceUrl": "https://x.com", "searchUrl": "@js:var d = JSON.parse('{\"a\":1,}');"}
+    c2 = build_candidates(src2, {"error_code": "JS_ECMASCRIPT", "subtype": "JSON_SYNTAX",
+                                 "error_detail": "返回的值无效",
+                                 "source_line": "var d = JSON.parse('{\"a\":1,}');"})
+    assert any(t.startswith("R2") for t, _ in c2), c2
+    src3 = {"bookSourceUrl": "https://x.com", "searchUrl": "@js:var z = Math.floor(/100);"}
+    c3 = build_candidates(src3, {"error_code": "OTHER_EXCEPTION", "subtype": "REGEX_DIV_TYPO",
+                                 "error_detail": "语法错误",
+                                 "source_line": "var z = Math.floor(/100);"})
+    assert any(t.startswith("R3") for t, _ in c3), c3
 
 
 def main():
