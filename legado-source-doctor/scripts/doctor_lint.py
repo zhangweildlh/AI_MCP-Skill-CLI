@@ -21,7 +21,7 @@ import sys
 from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import dump_json, load_json, note  # noqa: E402
+from doctor_common import dump_json, lenient_json_used, load_json, note, parse_explore_entries  # noqa: E402
 
 RULE_FIELDS = ("ruleSearch", "ruleBookInfo", "ruleToc", "ruleContent", "ruleExplore", "ruleReview")
 JS_FIELD_NAMES = ("init", "loginCheckJs", "preUpdateJs", "formatJs", "webJs", "imageDecode",
@@ -99,6 +99,21 @@ RHINO_UNSUPPORTED = (
 
 JS_INLINE_RE = re.compile(r"<js>(.*?)</js>", re.S)
 JS_PREFIX_RE = re.compile(r"^@js:", re.S)
+
+# URL 类字段只经 AnalyzeUrl 做模板/选项解析，不接受 XPath；误写 XPath 会在真机触发 SelectorParseException
+URL_XPATH_RE = re.compile(r"^(?:\(/|\./|//[A-Za-z_][\w-]*(?:[@/\[]|$))")
+
+
+def check_url_field(value, path, errors):
+    """URL 类字段禁用 XPath 选择器（纯函数；协议相对 URL 不误报）。"""
+    if not isinstance(value, str):
+        return
+    v = value.strip()
+    if not v or v.startswith(("<js>", "@js:", "{{")):
+        return
+    if URL_XPATH_RE.match(v):
+        errors.append({"path": path, "type": "URL_XPATH_UNSUPPORTED",
+                       "detail": "URL 字段不支持 XPath 选择器，真机会按地址解析并触发 SelectorParseException"})
 REGEX_LITERAL_RE = re.compile(r"/([^/\n\\]{1,200})/([gimsuy]{0,6})")
 DIV_TYPO_RE = re.compile(r"Math\.(?:floor|ceil|round|abs)\(\s*/\s*(\d+)\s*\)")
 UNGUARDED_INDEX_RE = re.compile(r"""([A-Za-z_$][\w$.]*|"[^"\n]*"|'[^'\n]*')\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]""")
@@ -416,6 +431,23 @@ def lint_source(source):
         errors.append({"path": "bookSourceUrl", "type": "SOURCE_URL_MISSING", "detail": "缺少主键 bookSourceUrl"})
     if not str(source.get("bookSourceName") or "").strip():
         errors.append({"path": "bookSourceName", "type": "SOURCE_NAME_MISSING", "detail": "缺少书源名 bookSourceName"})
+    for f in ("searchUrl", "exploreUrl"):
+        check_url_field(source.get(f), f, errors)
+    # 发现入口形态提示：宽松 JSON 可解析 / 入口疑似接口地址（仅 warning，不判失效）
+    explore = source.get("exploreUrl")
+    if isinstance(explore, str) and explore.strip():
+        if lenient_json_used(explore):
+            warnings.append({"path": "exploreUrl", "type": "EXPLORE_URL_JSON_LENIENT",
+                             "detail": "发现入口为非严格 JSON（单引号/无引号键/字面量换行），已按宽松通道解析"})
+        if any(re.search(r"/(?:api|ajax|servlet|rpc)/|\.json(?:\?|$)", u, re.I)
+               for _, u in parse_explore_entries(explore)):
+            warnings.append({"path": "exploreUrl", "type": "EXPLORE_KIND_API_HINT",
+                             "detail": "发现入口包含接口型地址，可能需要 method/body 选项"})
+    for parent, field in (("ruleBookInfo", "tocUrl"), ("ruleToc", "nextTocUrl"),
+                          ("ruleContent", "nextContentUrl")):
+        rule = _rule_of(source, parent)
+        if isinstance(rule, dict):
+            check_url_field(rule.get(field), "%s.%s" % (parent, field), errors)
 
     # 5) 字段类型约束
     if isinstance(src_type, bool) or not isinstance(src_type, int):

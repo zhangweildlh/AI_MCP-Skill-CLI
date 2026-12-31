@@ -7,7 +7,9 @@
 - error_code   JS_ECMASCRIPT / CSS_SELECTOR / JSONPATH / NETWORK / TIMEOUT / OTHER_EXCEPTION /
                EMPTY_RESULT / SOURCE_NOT_FOUND / CHANNEL_BUSY / SITE_BLOCK / MCP_EXCEPTION
 - subtype      JS 亚型（NULL_ACCESS / JSON_SYNTAX / REGEX_DIV_TYPO / GENERIC）或 EMPTY_SEARCH 等
-- retryable    是否属瞬时类（NETWORK/TIMEOUT/CHANNEL_BUSY/MCP_EXCEPTION）
+- retryable    是否属瞬时类（NETWORK/TIMEOUT/CHANNEL_BUSY/MCP_EXCEPTION，且未命中阻断）
+- fault_domain 故障域（network/site/auth/limit/engine/rule/channel/unknown）
+- blocked      是否命中访问控制/挑战页或源缺失（命中即停手，不进入自动精修）
 - source_line / source_line_no  出错规则源码行及行号
 - book_count / chapter_count    调试日志中的书籍总数与目录总数（供复验门使用）
 
@@ -23,19 +25,44 @@ import time
 from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import LegadoMCP, detect_waf, dump_json, load_config, load_json, note  # noqa: E402
+from doctor_common import (LegadoMCP, detect_access_control, detect_waf, dump_json,  # noqa: E402
+                           load_config, load_json, note)
 
 STAGE_MARKS = [
     ("content", "︾开始解析正文页"),
     ("toc", "︾开始解析目录页"),
     ("detail", "︾开始解析详情页"),
     ("search", "︾开始解析搜索页"),
+    ("explore", "︾开始解析发现页"),
 ]
 ERR_RE = re.compile(
     r"(?:com\.script\.ScriptException:\s*)?"
     r"(org\.htmlunit[^\n]*|java\.[^\n]*Exception[^\n]*|Error:\s*[^\n]+|[^\n]*Exception:[^\n]*)")
 LINE_NO_RE = re.compile(r"→\s*(\d+)\s*[│|]")
 RETRYABLE_CODES = ("NETWORK", "TIMEOUT", "CHANNEL_BUSY", "MCP_EXCEPTION")
+FAULT_DOMAINS = ("network", "site", "auth", "limit", "engine", "rule", "channel", "unknown")
+
+
+def fault_domain(code, subtype="", detail="", text=""):
+    """故障域分层归因 + 是否命中阻断（命中访问控制立即停手，不盲改选择器）。
+
+    故障域：network / site / auth / limit / engine / rule / channel / unknown。
+    """
+    ac = detect_access_control(str(detail or "") + "\n" + str(text or ""))
+    if code == "SITE_BLOCK" or ac:
+        return (ac[0] if ac else "site"), True
+    if code in ("NETWORK", "TIMEOUT"):
+        return "network", False
+    if code in ("CHANNEL_BUSY", "MCP_EXCEPTION"):
+        return "channel", False
+    if code == "SOURCE_NOT_FOUND":
+        return "unknown", True
+    if code in ("CSS_SELECTOR", "JSONPATH") or subtype in (
+            "NULL_ACCESS", "JSON_SYNTAX", "REGEX_DIV_TYPO"):
+        return "rule", False
+    if code in ("JS_ECMASCRIPT", "OTHER_EXCEPTION", "EMPTY_RESULT"):
+        return "engine" if code != "EMPTY_RESULT" else "rule", False
+    return "unknown", False
 
 
 def _line_hints(line):
@@ -95,13 +122,15 @@ def diagnose(text):
     if "未找到源" in text and not ERR_RE.search(text):
         return {"stage": "unknown", "error_code": "SOURCE_NOT_FOUND", "subtype": "",
                 "error_detail": "源不在 App 书源库", "retryable": False,
+                "fault_domain": "unknown", "blocked": True,
                 "book_count": None, "chapter_count": None, "debug_ok": False,
-                "source_line": "", "source_line_no": None, "error_lines": []}
+                "explore_ok": False, "source_line": "", "source_line_no": None, "error_lines": []}
     if ("占用中" in text or "busy" in text.lower()) and not ERR_RE.search(text):
         return {"stage": "unknown", "error_code": "CHANNEL_BUSY", "subtype": "",
                 "error_detail": "调试通道占用", "retryable": True,
+                "fault_domain": "channel", "blocked": False,
                 "book_count": None, "chapter_count": None, "debug_ok": False,
-                "source_line": "", "source_line_no": None, "error_lines": []}
+                "explore_ok": False, "source_line": "", "source_line_no": None, "error_lines": []}
 
     last_stage = "unknown"
     order = {s: i for i, (s, _) in enumerate(STAGE_MARKS)}
@@ -123,13 +152,16 @@ def diagnose(text):
     bc = re.search(r"◇书籍总数:(\d+)", text)
     cc = re.search(r"◇目录总数:(\d+)", text)
     ok = (last_stage == "content" and not err and "正文页解析完成" in text)
+    explore_ok = ("︾开始解析发现页" in text) and ("发现页解析完成" in text) and not err
     m_no = LINE_NO_RE.search(src_line)
+    domain, blocked = fault_domain(code, subtype, err, text)
     return {"stage": last_stage, "error_code": code, "subtype": subtype,
             "error_detail": err, "error_lines": errors[:3],
-            "retryable": code in RETRYABLE_CODES,
+            "retryable": (code in RETRYABLE_CODES) and not blocked,
+            "fault_domain": domain, "blocked": blocked,
             "book_count": int(bc.group(1)) if bc else None,
             "chapter_count": int(cc.group(1)) if cc else None,
-            "debug_ok": ok, "source_line": src_line,
+            "debug_ok": ok, "explore_ok": explore_ok, "source_line": src_line,
             "source_line_no": int(m_no.group(1)) if m_no else None}
 
 
@@ -170,7 +202,8 @@ def main():
         except Exception as e:
             d = {"stage": "unknown", "error_code": "MCP_EXCEPTION", "subtype": "",
                  "error_detail": "%s: %s" % (type(e).__name__, str(e)[:120]),
-                 "retryable": True, "debug_ok": False}
+                 "retryable": True, "fault_domain": "channel", "blocked": False,
+                 "debug_ok": False, "explore_ok": False}
         rows.append({"url": u, "diagnosis": d})
         if i % 20 == 0 or i == len(todo):
             dump_json({"total": len(rows), "items": rows,

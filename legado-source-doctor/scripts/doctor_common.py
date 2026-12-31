@@ -445,7 +445,16 @@ def is_blocked_host(host):
 
 WAF_MARKERS = ("Verify Yourself", "验证码", "身份验证", "Just a moment", "cf-browser-verification",
                "GOEDGE_WAF", "captcha", "Access denied", "请开启JavaScript", "安全检查",
-               "浏览器标识异常", "人机验证", "滑动验证")
+               "浏览器标识异常", "人机验证", "滑动验证", "_cf_chl_opt",
+               "403 Forbidden", "429 Too Many Requests", "Too many requests",
+               "访问过于频繁", "请求过于频繁", "verify you are human",
+               "challenges.cloudflare.com")
+
+# 显式访问控制状态码（不绕过、不盲改选择器、不批量探测变体）
+ACCESS_CONTROL_CODES = (401, 403, 407, 429)
+
+_LIMIT_MARKERS = ("访问过于频繁", "请求过于频繁", "Too many requests", "429 Too Many Requests")
+_AUTH_MARKERS = ("login required", "sign in to continue", "请先登录", "登录已过期", "需要登录")
 
 # 常见正文字段命中的字符集关键字（仅作提示，不替代真机 charset 选项）
 _GBK_RE = re.compile(rb"charset=[\"']?(gb2312|gbk|gb18030)")
@@ -465,6 +474,409 @@ def detect_waf(text):
     for k in WAF_MARKERS:
         if k in head:
             return k
+    return None
+
+
+def is_alias_source_url(url):
+    """bookSourceUrl 是别名/标签（如 'QQ浏览器'）而非主机地址，不应对标签发起探测。"""
+    clean = str(url or "").split("#")[0].strip()
+    if not clean or clean.startswith(("http://", "https://")):
+        return False
+    host = clean.split("/")[0]
+    return "." not in host and ":" not in host
+
+
+_UNQUOTED_KEY_RE = re.compile(r"[A-Za-z_][\w-]*")
+_JSON_VALUE_RE = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null")
+_JSON_STREAM = json.JSONDecoder()
+
+
+def _lenient_json_loads(raw):
+    """宽松解析 JS 对象字面量风格的发现入口（单引号、无引号键/值、字面量 \\n、尾逗号）。
+
+    字符串感知扫描，纯标准库；严格 json.loads 失败后才调用。失败返回 None。
+    """
+    s = str(raw or "").strip()
+    if not s or s[0] not in "[{":
+        return None
+    out = []
+    i, n = 0, len(s)
+    stack = []
+    expect_value = False
+    while i < n:
+        ch = s[i]
+        if ch in "\"'":
+            quote = ch
+            out.append('"')
+            i += 1
+            while i < n:
+                c = s[i]
+                if c == "\\" and i + 1 < n:
+                    nxt = s[i + 1]
+                    if nxt == "'":
+                        out.append("'")
+                    elif nxt == '"':
+                        out.append('\\"')
+                    elif nxt in "nrt" and quote == "'":
+                        out.append("\\" + nxt)
+                    else:
+                        out.append(c + nxt)
+                    i += 2
+                    continue
+                if c == quote:
+                    out.append('"')
+                    i += 1
+                    break
+                if c == '"':
+                    out.append('\\"')
+                elif ord(c) < 0x20:
+                    out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}.get(c, " "))
+                else:
+                    out.append(c)
+                i += 1
+            else:
+                return None
+            expect_value = False
+            continue
+        if ch == "\\" and i + 1 < n and s[i + 1] in "nrt":
+            out.append(" ")
+            i += 2
+            continue
+        if ch.isspace():
+            out.append(" ")
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and (s[j].isspace() or (s[j] == "\\" and j + 1 < n and s[j + 1] in "nrt")):
+                j += 2 if s[j] == "\\" else 1
+            if j < n and s[j] in "}]":
+                i += 1
+                continue
+            out.append(",")
+            expect_value = bool(stack) and stack[-1] == "["
+            i += 1
+            continue
+        if ch == ":":
+            out.append(":")
+            expect_value = True
+            i += 1
+            continue
+        if ch in "[]{}":
+            out.append(ch)
+            if ch in "[{":
+                stack.append(ch)
+                expect_value = False
+            else:
+                if stack:
+                    stack.pop()
+                expect_value = False
+            i += 1
+            continue
+        if expect_value:
+            m = _JSON_VALUE_RE.match(s, i)
+            if m and (m.end() >= n or s[m.end()] in ",\r\n\t }]"):
+                out.append(m.group(0))
+                expect_value = False
+                i = m.end()
+                continue
+            j = i
+            while j < n and s[j] not in ",\r\n}]":
+                j += 1
+            token = s[i:j].strip()
+            if token:
+                out.append('"' + token.replace("\\", "\\\\").replace('"', '\\"') + '"')
+            expect_value = False
+            i = j
+            continue
+        m = _UNQUOTED_KEY_RE.match(s, i)
+        if m:
+            k = m.end()
+            while k < n and s[k].isspace():
+                k += 1
+            if k < n and s[k] == ":":
+                out.append('"' + m.group(0) + '"')
+                i = m.end()
+                continue
+        return None
+    text = re.sub(r",\s*([}\]])", r"\1", "".join(out))
+    idx, n, items = 0, len(text), []
+    try:
+        while idx < n:
+            while idx < n and text[idx].isspace():
+                idx += 1
+            if idx >= n:
+                break
+            obj, end = _JSON_STREAM.raw_decode(text, idx)
+            items.append(obj)
+            idx = end
+            while idx < n and text[idx].isspace():
+                idx += 1
+            if idx < n and text[idx] == ",":
+                idx += 1
+    except Exception:
+        return None
+    return items[0] if len(items) == 1 else items
+
+
+def lenient_json_used(raw):
+    """发现入口是否仅在宽松解析下可读（静态校验提示用）。"""
+    text = str(raw or "").strip()
+    if not text or text[0] not in "[{":
+        return False
+    try:
+        json.loads(text)
+        return False
+    except Exception:
+        return isinstance(_lenient_json_loads(text), (list, dict))
+
+
+_PAGE_TOKEN_RE = re.compile(
+    r"\s*(?:(\d+(?:\.\d+)?)|('(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\")"
+    r"|([A-Za-z_]\w*)|(==|!=|>=|<=|[+\-*/()?:<>]))")
+_ANGLE_TPL_RE = re.compile(r"<([^<>\r\n]{0,200})>")
+_NON_PAGE_RE = re.compile(
+    r"/(?:api|ajax|servlet|rpc|static|assets)/|\.(?:json|js|css|png|jpe?g|gif|svg|ico|woff2?|ttf)(?:\?|$)",
+    re.I)
+
+
+class _PageExprParser:
+    """受限 page=1 表达式求值器：只认数字、字符串、page、四则/比较/三元，不执行任意 JS。"""
+
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self):
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def take(self, expected=None):
+        t = self.peek()
+        if t is None or (expected is not None and t != expected):
+            raise ValueError("unexpected token")
+        self.pos += 1
+        return t
+
+    def parse(self):
+        val = self.cond()
+        if self.pos != len(self.tokens):
+            raise ValueError("trailing token")
+        return val
+
+    def cond(self):
+        v = self.compare()
+        if self.peek() == "?":
+            self.take("?")
+            a = self.cond()
+            self.take(":")
+            b = self.cond()
+            return a if v else b
+        return v
+
+    def compare(self):
+        v = self.add()
+        while self.peek() in ("==", "!=", ">", "<", ">=", "<="):
+            op = self.take()
+            r = self.add()
+            v = {"==": lambda a, b: a == b, "!=": lambda a, b: a != b,
+                 ">": lambda a, b: a > b, "<": lambda a, b: a < b,
+                 ">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b}[op](v, r)
+        return v
+
+    def add(self):
+        v = self.mul()
+        while self.peek() in ("+", "-"):
+            op = self.take()
+            r = self.mul()
+            if op == "+":
+                if isinstance(v, str) or isinstance(r, str):
+                    v = ("%s%s" % (v, r) if isinstance(v, str) and isinstance(r, str)
+                         else self._str(v) + self._str(r))
+                else:
+                    v = v + r
+            else:
+                v = v - r
+        return v
+
+    def _str(self, v):
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return str(v)
+
+    def mul(self):
+        v = self.unary()
+        while self.peek() in ("*", "/"):
+            op = self.take()
+            r = self.unary()
+            if op == "*":
+                v = v * r
+            else:
+                if r == 0:
+                    raise ValueError("zero division")
+                v = v / r
+        return v
+
+    def unary(self):
+        if self.peek() == "-":
+            self.take("-")
+            return -self.unary()
+        if self.peek() == "+":
+            self.take("+")
+            return self.unary()
+        return self.primary()
+
+    def primary(self):
+        t = self.peek()
+        if t is None:
+            raise ValueError("eof")
+        if t == "(":
+            self.take("(")
+            v = self.cond()
+            self.take(")")
+            return v
+        self.take()
+        if isinstance(t, tuple):
+            return t[1]
+        if t == "page":
+            return 1
+        if t[0] in "\"'":
+            return json.loads(t) if t[0] == '"' else t[1:-1].replace("\\'", "'")
+        return float(t)
+
+
+def eval_page_one(expr):
+    """对含 page 的 {{...}} 表达式按 page=1 受限求值；不支持的形态返回 None。"""
+    expr = str(expr or "").strip()
+    if not expr or len(expr) > 200 or "page" not in expr:
+        return None
+    pos, tokens = 0, []
+    while pos < len(expr):
+        m = _PAGE_TOKEN_RE.match(expr, pos)
+        if not m:
+            return None
+        if m.group(1) is None and m.group(2) is None and m.group(3) is None and m.group(4) is None:
+            return None
+        tokens.append(m.group(4) or m.group(3) or m.group(2) or ("NUM", m.group(1)))
+        pos = m.end()
+    # 数字 token 以 ("NUM", "1") 传递，其余为字符串字面量或标识符/运算符
+    norm = [("N", float(v[1])) if isinstance(v, tuple) else v for v in tokens]
+    try:
+        val = _PageExprParser(norm).parse()
+    except Exception:
+        return None
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, float) and val.is_integer():
+        return str(int(val))
+    return str(val)
+
+
+def _fill_page_one(part):
+    def repl(m):
+        expr = m.group(1)
+        if "page" not in expr:
+            return m.group(0)
+        val = eval_page_one(expr)
+        return "1" if val is None else val
+    return re.sub(r"\{\{([^{}]*)\}\}", repl, part)
+
+
+def page_one_url(url):
+    """把发现入口 URL 归一到 page=1：支持 {{page}}、算术/条件表达式与 <a,b,c> 角标模板。"""
+    text = str(url or "")
+
+    def angle_repl(m):
+        inner = m.group(1)
+        if "page" not in inner:
+            return m.group(0)
+        return _fill_page_one(inner.split(",")[0])
+
+    return _fill_page_one(_ANGLE_TPL_RE.sub(angle_repl, text))
+
+
+def rank_explore_entry(entry):
+    """发现入口排序键：接口/静态资源靠后，像列表页的入口优先；同档保原序。"""
+    title, url = entry
+    u = str(url or "")
+    return (1 if _NON_PAGE_RE.search(u) else 0, 0 if str(title or "").strip() else 1)
+
+
+def parse_explore_entries(raw):
+    """解析发现入口 exploreUrl（纯标准库）：支持 名称::URL（&&/换行）、严格/宽松 JSON 数组。
+
+    返回 [(标题, URL), ...]，跳过无 URL 的按钮/分隔项；保持原有出现顺序。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    out = []
+    if text[0] in "[{":
+        data = None
+        try:
+            data = json.loads(text)
+        except Exception:
+            data = _lenient_json_loads(text)
+        if isinstance(data, dict):
+            data = [data]
+        if isinstance(data, list):
+            for it in data:
+                if not isinstance(it, dict):
+                    continue
+                if it.get("type") not in (None, "", "url"):
+                    continue
+                u = str(it.get("url") or "").strip()
+                t = str(it.get("title") or it.get("name") or "").strip()
+                if u:
+                    out.append((t, u))
+            return out
+    for part in re.split(r"[\r\n]+|&&", text):
+        part = part.strip()
+        if not part:
+            continue
+        t, sep, u = part.partition("::")
+        if not sep:
+            t, u = "", part
+        u = u.strip()
+        if u:
+            out.append((t.strip(), u))
+    return out
+
+
+def probe_bucket(probe):
+    """把单次连通性探测折算成证据桶（纯函数，单次失败不判死站）。
+
+    compliance 合规排除；alias 别名标签非主机；blocked 显式访问控制/挑战页；
+    dead 明确 404/410；transient 单次探测失败/超时/异常；ok 可继续真机校验。
+    """
+    st = probe or {}
+    if st.get("status") == "SKIPPED_PRIVATE_ADDRESS":
+        return "compliance"
+    if st.get("status") == "SKIPPED_ALIAS_LABEL":
+        return "alias"
+    if st.get("code") in ACCESS_CONTROL_CODES or st.get("waf_marker"):
+        return "blocked"
+    if st.get("code") in (404, 410):
+        return "dead"
+    if st.get("code") is None:
+        return "transient"
+    return "ok"
+
+
+def detect_access_control(text):
+    """从真机调试日志识别访问控制/限流证据，返回 (故障域, 证据词) 或 None。"""
+    head = (text or "")[:6000]
+    if not head:
+        return None
+    low = head.lower()
+    for k in _LIMIT_MARKERS:
+        if k.lower() in low:
+            return "limit", k
+    for k in _AUTH_MARKERS:
+        if k.lower() in low:
+            return "auth", k
+    waf = detect_waf(head)
+    if waf:
+        return "site", waf
     return None
 
 
@@ -492,6 +904,9 @@ def probe_url_ex(url, timeout=10, ua="Mozilla/5.0 (Linux; Android 13)"):
     host = parts.hostname or ""
     if is_blocked_host(host):
         return {"url": clean, "status": "SKIPPED_PRIVATE_ADDRESS", "code": None,
+                "waf_marker": None, "charset_hint": ""}
+    if is_alias_source_url(clean):
+        return {"url": clean, "status": "SKIPPED_ALIAS_LABEL", "code": None,
                 "waf_marker": None, "charset_hint": ""}
     clean = urllib.parse.urlunsplit((
         parts.scheme, parts.netloc,

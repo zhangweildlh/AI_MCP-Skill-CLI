@@ -35,14 +35,14 @@ python doctor_prefilter.py --from-web --out run/prefilter.json --lint-out run/li
 
 | 产出分类 | 含义 | 后续处置 |
 |---|---|---|
-| `NEED_CHECK` | 结构合法且站点可达 | 进入真机五链路校验 |
-| `STRUCT_INVALID` | 静态校验存在 error（规则键缺失、JS 语法错误、正则无法编译、类型错配、Rhino 不支持语法等） | 直接进入自动精修候选 |
-| `DEAD_SITE` | HTTP 404/410 或连接层失败 | 站点侧不可修，按授权处置 |
+| `NEED_CHECK` | 进入真机校验：结构可达；或单次连通失败、访问控制/挑战页、别名 URL（均不离线判死） | 进入真机五链路校验，命中阻断即停手 |
+| `STRUCT_INVALID` | 静态校验存在 error（规则键缺失、URL 字段误写 XPath、JS 语法错误、正则无法编译、类型错配、Rhino 不支持语法等） | 直接进入自动精修候选 |
+| `DEAD_SITE` | 仅明确 HTTP 404/410 | 站点侧不可修，按授权处置 |
 | `SKIPPED_PRIVATE` | 私网/回环/链路本地/云元数据地址 | 合规排除，不发起抓取 |
 
 去重策略：按 `bookSourceUrl` 去重，保留顺序为「启用 > 注释完整 > 分组多 > 更新时间新」。
 
-附加字段（不改变分类，供精修与人工参考）：`waf_suspected`/`waf_marker` 命中挑战页标记（优先查反爬而非改规则）；`charset_hint` 为 GBK/BIG5 等编码提示（S1 的 charset 变体依据）。连通性按 host 归并探测，同域只发一次请求，`host_probe_count` 记录去重后的探测数。
+附加字段（不改变分类，供精修与人工参考）：`probe_bucket`（`compliance`/`alias`/`blocked`/`dead`/`transient`/`ok`）；`waf_suspected`/`waf_marker` 命中挑战页标记（优先查反爬而非改规则）；`charset_hint` 为 GBK/BIG5 等编码提示（S1 的 charset 变体依据）。连通性按 host 归并探测，同域只发一次请求，`host_probe_count` 记录去重后的探测数；单次探测失败与别名标签不得离线判死站。
 
 ### 2.2 步二 静态规则链（第五链路）
 
@@ -61,6 +61,7 @@ python doctor_lint.py --in sources.json --out run/lint.json
 | 规则键缺失（`ruleSearch.bookList`/`name`/`bookUrl`） | error | 搜索链路必然失效 |
 | 顶层缺 `bookSourceUrl`/`bookSourceName`/`searchUrl` | error | 无法导入或无法搜索 |
 | 类型错配（`header` 写成对象、`concurrentRate` 写成数字） | error | 导入后行为异常 |
+| URL 字段误写 XPath（`searchUrl`/`exploreUrl`/`tocUrl`/`nextTocUrl`/`nextContentUrl`） | error | 引擎按地址解析，真机触发 `SelectorParseException`；协议相对地址不误报 |
 | `bookUrlPattern`/`sourceRegex` 正则非法 | error | 运行时报错 |
 | `replaceRegex` 结构非法（段数不是 2–3、正则为空） | error | 清洗规则不生效 |
 | 未判空下标 `X.match(R)[n]` | warning | 标记可修 R1 |

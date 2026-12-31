@@ -71,6 +71,9 @@ def build_report(items, diag_items, fixed):
         "diagnosis_stage_dist": dict(Counter(d.get("stage") for d in diag_map.values() if d)),
         "diagnosis_code_dist": dict(Counter(d.get("error_code") for d in diag_map.values() if d)),
         "diagnosis_subtype_dist": dict(Counter(d.get("subtype") for d in diag_map.values() if d.get("subtype"))),
+        "fault_domain_dist": dict(Counter(d.get("fault_domain") for d in diag_map.values()
+                                          if d and d.get("fault_domain"))),
+        "blocked_count": sum(1 for d in diag_map.values() if d and d.get("blocked")),
         "evidence_total": len(evidence),
         "evidence_complete": complete,
         "evidence_complete_ratio": round(complete / len(evidence), 3) if evidence else 1.0,
@@ -103,6 +106,7 @@ def render_md(rep):
              "| 其中站点不可达 | %d |" % rep["dead_site"],
              "| 合规排除（私网/元数据地址） | %d |" % rep["skipped_compliance"],
              "| 未判定（超时/未返回） | %d |" % rep["unjudged_total"],
+             "| 命中访问控制并停手 | %d |" % rep["blocked_count"],
              "| 精修成功并真机复验 | %d |" % rep["fixed_verified"],
              "| 精修失败 | %d |" % rep["unfixed_invalid"],
              "| 证据链完整率 | %.1f%%（%d/%d） |" % (rep["evidence_complete_ratio"] * 100,
@@ -114,6 +118,10 @@ def render_md(rep):
     if rep["diagnosis_code_dist"]:
         lines += ["", "## 诊断错误码分布", "", "| 错误码 | 数量 |", "|---|---:|"]
         for k, v in rep["diagnosis_code_dist"].items():
+            lines.append("| %s | %d |" % (k, v))
+    if rep["fault_domain_dist"]:
+        lines += ["", "## 故障域分布", "", "| 故障域 | 数量 |", "|---|---:|"]
+        for k, v in rep["fault_domain_dist"].items():
             lines.append("| %s | %d |" % (k, v))
     if rep["unfixed_by_code"]:
         lines += ["", "## 未修复项分布（阶段/错误码）", "", "| 分类 | 数量 |", "|---|---:|"]

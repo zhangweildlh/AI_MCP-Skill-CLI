@@ -6,7 +6,7 @@
   R2 JSON_TOLERANT   JSON.parse(变量) 注入尾随逗号容错（修 SyntaxError: Unexpected token / 尾部逗号）
   R3 REGEX_DIV_TYPO  Math.floor(/1000) 一类正则误用 → 数值（修 EvaluatorException: 正则文字没有限制）
   S1 SEARCH_VARIANT  搜索入口确定性变体：相对地址补全 / charset 变体 / 常见搜索路径（可选先探测）
-  E1 EXPLORE_STRUCT  显式开启 --fix-explore 且缺 ruleExplore 时生成最小发现规则骨架
+  E1 EXPLORE_REUSE   显式开启 --fix-explore 且发现规则缺失或发现链路失败时复用本站 ruleSearch，按「标题::入口」真机复验
 
 硬门：每个候选必须经 debug_source 四链路全绿（verify_strict 时另要求书籍总数>0、章节数>1）才保留，
 否则立即回滚原源；每源最多 max_fix_rounds 个候选。发现规则缺失不作为默认修复目标。
@@ -26,7 +26,8 @@ from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor_common import (LegadoMCP, LegadoWeb, dump_json, ensure_services, host_of_url,  # noqa: E402
-                           load_config, load_json, note, probe_url_ex, set_path)
+                           load_config, load_json, note, page_one_url, parse_explore_entries,
+                           probe_url_ex, rank_explore_entry, set_path)
 from doctor_diagnose import diagnose  # noqa: E402
 
 MATCH_RE = re.compile(r"""([A-Za-z_$][\w$.]*|"[^"\n]*"|'[^'\n]*')\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]""")
@@ -107,6 +108,24 @@ def search_url_variants(src):
     return out
 
 
+def explore_probe_key(src):
+    """构造发现链路的 debug_source key（标题::真实入口，page=1 求值、列表页优先）；无法定位返回空串。"""
+    entries = parse_explore_entries(src.get("exploreUrl"))
+    base_host = host_of_url(src.get("bookSourceUrl"))
+    ranked = []
+    for idx, item in enumerate(entries):
+        u = page_one_url(item[1])
+        if u.startswith("/") and not u.startswith("//") and base_host:
+            u = base_host + u
+        if u.startswith(("http://", "https://")):
+            ranked.append((rank_explore_entry(item), idx, item[0], u))
+    if not ranked:
+        return ""
+    ranked.sort(key=lambda x: (x[0], x[1]))
+    _, _, title, u = ranked[0]
+    return "%s::%s" % (title, u)
+
+
 def apply_s1(src):
     """兼容旧签名：返回优先级最高的单个 S1 候选补丁。"""
     variants = search_url_variants(src)
@@ -137,6 +156,9 @@ def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=
     detail = diag.get("error_detail", "")
     line = diag.get("source_line", "")
     allow = set(r.upper() for r in only_rules) if only_rules else set(ALL_RULES)
+    # 命中访问控制/挑战页/源缺失：立即停手，不生成任何补丁、不探测搜索变体
+    if diag.get("blocked"):
+        return []
     cands = []
     r1_hit = subtype == "NULL_ACCESS" or (
         subtype in ("", "GENERIC") and code == "JS_ECMASCRIPT"
@@ -162,9 +184,13 @@ def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=
         for i, p in enumerate(variants, 1):
             if p:
                 cands.append(("S1_SEARCH_VARIANT_%d" % i, p))
-    if "E1" in allow and fix_explore and not src.get("ruleExplore") and src.get("exploreUrl"):
-        cands.append(("E1_EXPLORE_STRUCT",
-                      {"ruleExplore": "{\"bookList\":\"$.data[*]\",\"name\":\"$.name\",\"bookUrl\":\"$.url\"}"}))
+    if "E1" in allow and fix_explore and explore_probe_key(src) and (
+            not src.get("ruleExplore") or diag.get("stage") == "explore"):
+        # 发现页与搜索页常同构：复用本站 ruleSearch，不套固定模板；须经发现链路真机复验
+        search_rule = src.get("ruleSearch")
+        if isinstance(search_rule, dict) and search_rule.get("bookList"):
+            cands.append(("E1_EXPLORE_REUSE",
+                          {"ruleExplore": json.loads(json.dumps(search_rule))}))
     return cands
 
 
@@ -259,7 +285,7 @@ def main():
             continue
         diag = row["diagnosis"]
         probe_paths = None
-        if cfg["search_probe"] and cfg["keyword"]:
+        if cfg["search_probe"] and cfg["keyword"] and not diag.get("blocked"):
             try:
                 probe_paths = probe_search_variants(base, cfg["keyword"])
             except Exception:
@@ -267,7 +293,9 @@ def main():
         cands = build_candidates(base, diag, args.fix_explore, probe_paths=probe_paths,
                                  only_rules=only_rules)
         if not cands:
-            failed.append({"url": u, "reason": "NO_PATCH:" + str(diag.get("error_code", ""))})
+            failed.append({"url": u, "reason": "NO_PATCH:" + str(diag.get("error_code", "")),
+                           "fault_domain": diag.get("fault_domain", ""),
+                           "blocked": bool(diag.get("blocked"))})
             continue
         budget = max(1, cfg["max_fix_rounds"])
         if args.dry_run:
@@ -294,10 +322,13 @@ def main():
             ok = False
             d = {}
             try:
-                r = m.call("debug_source", {"url": u, "key": cfg["keyword"],
+                dbg_key = explore_probe_key(base) if tag.startswith("E1") else cfg["keyword"]
+                r = m.call("debug_source", {"url": u, "key": dbg_key,
                                             "timeoutSec": cfg["debug_timeout"]}, retries=1, backoff=1.0)
                 d = diagnose(r.get("text", ""))
                 ok = verify_ok(d, cfg["verify_strict"])
+                if tag.startswith("E1") and not d.get("explore_ok"):
+                    ok = False
             except Exception as e:
                 d = {"error_code": "MCP_EXCEPTION", "stage": "exception",
                      "error_detail": "%s: %s" % (type(e).__name__, str(e)[:120])}
@@ -320,7 +351,8 @@ def main():
             except Exception as e:
                 note("ROLLBACK_FAILED", u, type(e).__name__)
         if not saved_ok:
-            failed.append({"url": u, "reason": "VERIFY_FAILED"})
+            failed.append({"url": u, "reason": "VERIFY_FAILED",
+                           "fault_domain": diag.get("fault_domain", "")})
         if i % 20 == 0 or i == len(diag_rows):
             note("FIX %d/%d fixed=%d elapsed=%.0fs" % (i, len(diag_rows), len(fixed), time.time() - t0))
     dump_json({"total": len(diag_rows), "fixed": fixed,

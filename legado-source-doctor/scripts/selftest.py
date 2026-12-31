@@ -17,14 +17,17 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (build_payload, copy_path, delete_payload, detect_waf,  # noqa: E402
-                           host_of_url, is_blocked_host, judge_source_status, probe_services,
-                           probe_url, set_path, sniff_charset, state_diff)
+from doctor_common import (build_payload, copy_path, delete_payload, detect_access_control,  # noqa: E402
+                           detect_waf, eval_page_one, host_of_url, is_alias_source_url,
+                           is_blocked_host, judge_source_status, lenient_json_used,
+                           page_one_url, parse_explore_entries, probe_bucket,
+                           probe_services, probe_url, rank_explore_entry, set_path,
+                           sniff_charset, state_diff)
 from doctor_lint import lint_source  # noqa: E402
 from doctor_check import build_rows, links_from_reason, parse_summary, replay_ckpt  # noqa: E402
-from doctor_diagnose import classify_error, diagnose  # noqa: E402
+from doctor_diagnose import classify_error, diagnose, fault_domain  # noqa: E402
 from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_s1, build_candidates,  # noqa: E402
-                        materialize, verify_ok)
+                        explore_probe_key, materialize, verify_ok)
 from doctor_prefilter import classify as prefilter_classify, host_key  # noqa: E402
 from doctor_report import build_report  # noqa: E402
 from doctor_writeback import build_writeback_payload  # noqa: E402
@@ -366,15 +369,169 @@ def t_writeback_payload():
     assert payload[0]["bookSourceGroup"] == "我的分组" and payload[0]["ruleSearch"]["bookList"] == "x"
 
 
-@case("预筛分类：挑战页不判死；404/连接失败判 DEAD_SITE")
+@case("预筛分类：单次失败/访问控制不判死；仅明确 404/410 判 DEAD_SITE")
 def t_prefilter_classify():
     assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_200", "code": 200,
                                                    "waf_marker": None})[0] == "NEED_CHECK"
     assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_404", "code": 404})[0] == "DEAD_SITE"
-    assert prefilter_classify({"lint_errors": []}, {"status": "CONN_FAIL_Timeout", "code": None})[0] == "DEAD_SITE"
+    assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_410", "code": 410})[0] == "DEAD_SITE"
+    cls, reason = prefilter_classify({"lint_errors": []}, {"status": "CONN_FAIL_Timeout", "code": None})
+    assert cls == "NEED_CHECK" and "单次连通失败" in reason, (cls, reason)
+    cls, reason = prefilter_classify({"lint_errors": []}, {"status": "HTTP_403", "code": 403})
+    assert cls == "NEED_CHECK" and "停手" in reason, (cls, reason)
     assert prefilter_classify({"lint_errors": []}, {"status": "SKIPPED_PRIVATE_ADDRESS",
                                                    "code": None})[0] == "SKIPPED_PRIVATE"
     assert prefilter_classify({"lint_errors": ["E"]}, {"status": "HTTP_200", "code": 200})[0] == "STRUCT_INVALID"
+
+
+@case("证据分层：单次探测证据桶与访问控制日志识别")
+def t_probe_bucket_and_access_control():
+    assert probe_bucket({"status": "SKIPPED_PRIVATE_ADDRESS", "code": None}) == "compliance"
+    assert probe_bucket({"status": "HTTP_403", "code": 403}) == "blocked"
+    assert probe_bucket({"status": "HTTP_200", "code": 200, "waf_marker": "Just a moment"}) == "blocked"
+    assert probe_bucket({"status": "HTTP_410", "code": 410}) == "dead"
+    assert probe_bucket({"status": "CONN_FAIL_TimeoutError", "code": None}) == "transient"
+    assert probe_bucket({"status": "HTTP_200", "code": 200}) == "ok"
+    assert detect_access_control("请求过于频繁，请稍后再试")[0] == "limit"
+    assert detect_access_control("login required")[0] == "auth"
+    assert detect_access_control("Just a moment...")[0] == "site"
+    assert detect_access_control("︽搜索页解析完成") is None
+
+
+@case("故障域归因：访问控制命中即停手且不可重试")
+def t_fault_domain_and_blocked():
+    assert fault_domain("SITE_BLOCK", "", "", "访问过于频繁") == ("limit", True)
+    assert fault_domain("EMPTY_RESULT", "EMPTY_SEARCH", "", "Just a moment") == ("site", True)
+    assert fault_domain("NETWORK", "", "UnknownHostException") == ("network", False)
+    assert fault_domain("JS_ECMASCRIPT", "NULL_ACCESS", "err") == ("rule", False)
+    assert fault_domain("SOURCE_NOT_FOUND", "") == ("unknown", True)
+    d = diagnose("︾开始解析搜索页\n访问过于频繁\n")
+    assert d["fault_domain"] == "limit" and d["blocked"] is True and d["retryable"] is False, d
+
+
+@case("阻断停手：命中访问控制时自动精修不生成候选、不探测变体")
+def t_fix_blocked_no_candidates():
+    src = {"bookSourceUrl": "https://example.com/", "searchUrl": "/search?keyword={{key}}"}
+    diag = {"stage": "search", "error_code": "EMPTY_RESULT", "subtype": "EMPTY_SEARCH",
+            "fault_domain": "limit", "blocked": True}
+    assert build_candidates(src, diag) == []
+    diag2 = {"stage": "search", "error_code": "EMPTY_RESULT", "subtype": "EMPTY_SEARCH",
+             "fault_domain": "rule", "blocked": False}
+    assert build_candidates(src, diag2), "非阻断的搜索空结果仍应生成 S1 候选"
+
+
+@case("静态校验：URL 字段禁用 XPath，协议相对地址不误报")
+def t_lint_url_xpath():
+    src = {"bookSourceUrl": "https://example.com/", "bookSourceName": "x",
+           "searchUrl": "/search?q={{key}}", "exploreUrl": "//cdn.example.com/list",
+           "ruleSearch": {"bookList": "class.item", "name": "tag.a@text", "bookUrl": "tag.a@href"},
+           "ruleToc": {"nextTocUrl": "//a[text()='下一页']/@href"},
+           "ruleContent": {"content": "id.content@text"}}
+    errs, _ = lint_source(src)
+    types = _types(errs)
+    assert "URL_XPATH_UNSUPPORTED" in types, errs
+    assert not any(e["path"] == "exploreUrl" for e in errs), errs
+    assert any(e["path"] == "ruleToc.nextTocUrl" for e in errs), errs
+
+
+@case("别名门禁：标签型 bookSourceUrl 不探测、不判死，交真机裁决")
+def t_alias_source_gate():
+    assert is_alias_source_url("QQ浏览器") is True
+    assert is_alias_source_url("DragonQuestQBall#🎃") is True
+    assert is_alias_source_url("www.qidian.com/") is False
+    assert is_alias_source_url("https://www.qidian.com/") is False
+    assert probe_bucket({"status": "SKIPPED_ALIAS_LABEL", "code": None}) == "alias"
+    cls, reason = prefilter_classify({"lint_errors": []}, {"status": "SKIPPED_ALIAS_LABEL", "code": None})
+    assert cls == "NEED_CHECK" and "别名" in reason, (cls, reason)
+
+
+@case("发现入口解析：名称::URL、&& 与 JSON 数组跳过按钮项")
+def t_parse_explore_entries():
+    assert parse_explore_entries("榜单::https://a.com/rank?page={{page}}&&推荐::https://a.com/new") == [
+        ("榜单", "https://a.com/rank?page={{page}}"), ("推荐", "https://a.com/new")]
+    arr = '[{"title":"分类","url":""},{"title":"关键词","type":"text"},{"title":"热门","url":"/hot"}]'
+    assert parse_explore_entries(arr) == [("热门", "/hot")], parse_explore_entries(arr)
+
+
+@case("E1 发现复用：沿用本站搜索规则并以「标题::入口」真机复验")
+def t_e1_explore_reuse():
+    src = {"bookSourceUrl": "https://a.com/", "bookSourceName": "A",
+           "searchUrl": "/search?q={{key}}",
+           "exploreUrl": "榜单::https://a.com/rank?page={{page}}",
+           "ruleSearch": {"bookList": "class.hit", "name": "tag.a@text", "bookUrl": "tag.a@href"}}
+    assert explore_probe_key(src) == "榜单::https://a.com/rank?page=1"
+    cands = build_candidates(src, {"error_code": "", "blocked": False},
+                             fix_explore=True, only_rules=["E1"])
+    assert len(cands) == 1 and cands[0][0] == "E1_EXPLORE_REUSE", cands
+    assert cands[0][1]["ruleExplore"] == src["ruleSearch"], cands
+    assert "$.data[*]" not in json.dumps(cands, ensure_ascii=False)
+    diag = diagnose("︾开始解析发现页\n︽发现页解析完成\n︾开始解析正文页\n︽正文页解析完成\n")
+    assert diag["explore_ok"] is True and diag["debug_ok"] is True, diag
+    assert explore_probe_key({"exploreUrl": "@js:return []"}) == ""
+
+
+@case("发现入口宽松 JSON：单引号/无引号键/字面量换行/尾逗号/串联对象")
+def t_lenient_explore_json():
+    raw = "[{title:'🔖标签',url:'',style:{layout_flexGrow: 1}},\n" \
+          "{title:'爽文',url:'https://www.popo.tw/tags?id=1&page={{page}}',}]"
+    assert lenient_json_used(raw) is True
+    assert parse_explore_entries(raw) == [("爽文", "https://www.popo.tw/tags?id=1&page={{page}}")]
+    assert lenient_json_used("榜单::https://a.com/rank") is False
+    assert lenient_json_used('[{"title":"好","url":"https://a.com/x"}]') is False
+    concat = '{"title":"a","url":"https://a.com/1"},\n{"title":"b","url":"https://a.com/2"},'
+    assert parse_explore_entries(concat) == [("a", "https://a.com/1"), ("b", "https://a.com/2")]
+
+
+@case("发现页码求值：算术/条件表达式与 <a,b,c> 角标模板按 page=1 归一")
+def t_page_one_expr():
+    assert eval_page_one("page-1") == "0"
+    assert eval_page_one("(page-1)*20") == "0"
+    assert eval_page_one("page-1==0?'index':'index_'+page") == "index"
+    assert eval_page_one('page - 1 == 0 ? "" : "index"+page+".html"') == ""
+    assert eval_page_one("java.put(\"page\",page)") is None
+    assert page_one_url("/xuanhuan/<,{{page}}.html>") == "/xuanhuan/"
+    assert page_one_url("/kind?start={{(page-1)*20}}") == "/kind?start=0"
+    src = {"bookSourceUrl": "https://a.com/", "exploreUrl": "玄幻::/xuanhuan/<,{{page}}.html>"}
+    assert explore_probe_key(src) == "玄幻::https://a.com/xuanhuan/"
+    src2 = {"exploreUrl": "榜单::https://a.com/rank?start={{(page-1)*20}}"}
+    assert explore_probe_key(src2) == "榜单::https://a.com/rank?start=0"
+
+
+@case("发现入口排序：接口与静态资源降权，列表页优先")
+def t_explore_entry_rank():
+    assert rank_explore_entry(("榜单", "https://a.com/rank")) < rank_explore_entry(
+        ("接口", "https://a.com/api/list.json"))
+    src = {"exploreUrl": "接口::https://a.com/api/list.json&&榜单::https://a.com/rank?page={{page}}"}
+    assert explore_probe_key(src) == "榜单::https://a.com/rank?page=1"
+
+
+@case("发现入口静态校验：宽松 JSON 与接口型入口仅告警不判失效")
+def t_lint_explore_hints():
+    base = {"bookSourceName": "A", "bookSourceUrl": "https://a.com/",
+            "searchUrl": "/search?q={{key}}",
+            "ruleSearch": {"bookList": "class.hit", "name": "a@text", "bookUrl": "a@href"},
+            "exploreUrl": "[{title:'x',url:'https://a.com/api/list.json?p={{page}}',}]"}
+    errors, warnings = lint_source(base)
+    types = {w["type"] for w in warnings}
+    assert "EXPLORE_URL_JSON_LENIENT" in types, types
+    assert "EXPLORE_KIND_API_HINT" in types, types
+    assert not errors, errors
+
+
+@case("E1 扩展：发现链路失败且已有 ruleExplore 时也生成同构复用候选")
+def t_e1_explore_broken_rule():
+    src = {"bookSourceUrl": "https://a.com/", "bookSourceName": "A",
+           "searchUrl": "/search?q={{key}}",
+           "exploreUrl": "榜单::https://a.com/rank?page={{page}}",
+           "ruleSearch": {"bookList": "class.hit", "name": "tag.a@text", "bookUrl": "tag.a@href"},
+           "ruleExplore": {"bookList": "class.bad", "name": "tag.a@text", "bookUrl": "tag.a@href"}}
+    cands = build_candidates(src, {"error_code": "EMPTY_RESULT", "stage": "explore", "blocked": False},
+                             fix_explore=True, only_rules=["E1"])
+    assert len(cands) == 1 and cands[0][0] == "E1_EXPLORE_REUSE", cands
+    assert cands[0][1]["ruleExplore"] == src["ruleSearch"]
+    # 发现规则已存在且非发现阶段失败时，不主动覆盖
+    assert build_candidates(src, {"error_code": "", "stage": "search", "blocked": False},
+                            fix_explore=True, only_rules=["E1"]) == []
 
 
 @case("报告：UNJUDGED 与其它分桶数量守恒")
@@ -385,11 +542,16 @@ def t_report_conservation():
              {"url": "u4", "status": "UNJUDGED"},
              {"url": "u5", "status": "SKIPPED"}]
     diag = [{"url": "u2", "diagnosis": {"stage": "search", "error_code": "JS_ECMASCRIPT",
-                                        "subtype": "JSON_SYNTAX", "error_detail": "x"}}]
+                                        "subtype": "JSON_SYNTAX", "error_detail": "x",
+                                        "fault_domain": "rule", "blocked": False}},
+            {"url": "u5", "diagnosis": {"stage": "search", "error_code": "SITE_BLOCK",
+                                        "subtype": "WAF", "fault_domain": "site", "blocked": True}}]
     rep = build_report(items, diag, {})
     assert rep["conservation"]["balanced"] is True, rep["conservation"]
     assert rep["unjudged_total"] == 1 and rep["unfixed_invalid"] == 1 and rep["dead_site"] == 1
     assert rep["diagnosis_subtype_dist"].get("JSON_SYNTAX") == 1, rep["diagnosis_subtype_dist"]
+    assert rep["fault_domain_dist"] == {"rule": 1, "site": 1}, rep["fault_domain_dist"]
+    assert rep["blocked_count"] == 1, rep["blocked_count"]
 
 
 @case("编排：各步骤只透传自身支持的参数（不广播未知开关）")
