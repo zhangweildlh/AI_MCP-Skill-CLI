@@ -122,19 +122,50 @@ def detect_capabilities():
 # ---------- 编排：经宿主技能 CLI 驱动有头浏览器 ----------
 
 class BrowserCli(object):
-    """chrome-devtools 技能 CLI 编排入口的子进程薄包装（每次调用两段式封装在其内部）。"""
+    """宿主浏览器技能 CLI 的子进程包装（实测确认的两种模式）。
+
+    - daemon 模式（默认，页锚定可靠）：先经 chrome-devtools.js start 建立常驻
+      daemon（一次），此后工具调用直接与 daemon 通信——selected 页状态跨调用
+      持久，select_page 锚定生效。cli_run.cjs 每次调用都会「先停后启」daemon，
+      selected 状态每次重置（evaluate 落到浏览器当前活跃页）——这就是
+      「逐源取证错打同一页」的根因，daemon 模式为其修复。
+    - cli_run 模式（降级）：chrome-devtools.js 全局 bin 不可发现时使用，页锚定
+      在该模式下不可靠（仅保留探测/消费能力）。
+    """
 
     def __init__(self, cli_run, node, timeout=60):
-        self.cli_run = cli_run
         self.node = node
         self.timeout = timeout
+        self.mode = "cli"
+        self.bin = cli_run
+        self._binp = _discover_chrome_devtools_bin(node)
+
+    def ensure_daemon(self, port_hint=0):
+        """建立常驻 daemon（一次）；成功切 daemon 模式，失败保持 cli_run 降级模式。"""
+        if self.mode == "daemon" or not self._binp:
+            return self.mode == "daemon"
+        port = port_hint if port_hint and port_hint > 0 else 9223
+        args = [self.node, self._binp, "start",
+                "--browserUrl=http://127.0.0.1:%d" % port, "--no-usage-statistics"]
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=120)
+            if proc.returncode == 0:
+                self.mode = "daemon"
+                self.bin = self._binp
+                note("DAEMON_READY: 常驻模式（selected 页跨调用持久）")
+                return True
+            note("DAEMON_START_FAIL:", (proc.stderr or proc.stdout or "")[:120])
+        except Exception as e:
+            note("DAEMON_START_EXC:", repr(e)[:120])
+        return False
 
     def call(self, tool, *args):
         """调用宿主 CLI 工具；编排启动窗口的瞬态失败（如 FileNotFoundError）重试一次。"""
         last = None
         for attempt in range(2):
             try:
-                proc = subprocess.run([self.node, self.cli_run, tool, *args],
+                proc = subprocess.run([self.node, self.bin, tool, *args],
                                       capture_output=True, text=True, encoding="utf-8",
                                       errors="replace", timeout=self.timeout)
                 out = (proc.stdout or "")
@@ -146,6 +177,25 @@ class BrowserCli(object):
                 last = e
                 time.sleep(1.5)
         raise last
+
+
+def _discover_chrome_devtools_bin(node):
+    """发现 chrome-devtools.js 全局 bin（npm root -g 动态解析，不硬编码路径）。"""
+    try:
+        proc = subprocess.run([node, "-e",
+                               "console.log(require('child_process')"
+                               ".execSync('npm root -g').toString().trim())"],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=30)
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        root = lines[-1] if lines else ""
+        if not root:
+            return ""
+        cand = os.path.join(root, "chrome-devtools-mcp", "build", "src", "bin",
+                            "chrome-devtools.js")
+        return cand if os.path.isfile(cand) else ""
+    except Exception:
+        return ""
 
 
 def _parse_selected_page_id(text):
@@ -359,6 +409,7 @@ def main():
         return
 
     cli = BrowserCli(caps["cli_run"], caps["node"], timeout=args.timeout)
+    cli.ensure_daemon(caps["port"])  # daemon 模式：selected 页跨调用持久（页锚定生效）
     if args.mode == "drive":
         if args.targets:
             targets = load_json(args.targets)
