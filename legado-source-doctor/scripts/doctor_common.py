@@ -26,7 +26,7 @@ SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = {
     "mcp_url": "",            # MCP 端点，如 http://<host>:1236/mcp
     "mcp_token": "",          # Bearer Token
-    "mcp_config": "",         # 兼容 dynamic-mcp 桥接配置（JSON，含 mcpServers.legado）
+    "mcp_config": "",         # 兼容桥接配置文件（JSON，含 mcpServers.legado）
     "web_url": "",            # Web 服务基址，如 http://<host>:1122
     "web_port": 1122,         # 未显式给出 web_url 时按 MCP 主机 + 该端口推导
     "batch_size": 50,         # check_source 单批上限（App 硬上限 50）

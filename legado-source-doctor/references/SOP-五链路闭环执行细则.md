@@ -17,7 +17,7 @@
 
 1. 运行 `python scripts/doctor_probe.py`，确认 Web 与 MCP 两个服务均可达；不可达时按文末「常见外部故障处置」章节处理。
 2. 确认手机端阅读 App 的 Web 服务与 MCP 服务均已开启，App 处于前台。
-3. 确认 MCP 端点与 Token（`--mcp-url` / `--mcp-token`，或 `--mcp-config` 指向 dynamic-mcp 桥接配置）。
+3. 确认 MCP 端点与 Token（`--mcp-url` / `--mcp-token`，或 `--mcp-config` 指向本机桥接配置文件，JSON 内 `mcpServers.legado` 会被自动读取）。
 4. 确认 Web 端点（`--web-url`）；未显式给出时按 MCP 主机加 `web_port` 推导。
 5. 运行 `python scripts/selftest.py`，输出 `SELFTEST: N/N PASS` 后方可进入批量执行。
 6. 用 Web `/getBookSources` 导出批检前全量快照（`baseline.json`），在回写与报告时以 `--baseline` 传入：它既是`check_source` 写入分组标记/响应耗时的恢复来源，也是终检对照基准。

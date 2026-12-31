@@ -392,6 +392,33 @@ def t_report_conservation():
     assert rep["diagnosis_subtype_dist"].get("JSON_SYNTAX") == 1, rep["diagnosis_subtype_dist"]
 
 
+@case("编排：各步骤只透传自身支持的参数（不广播未知开关）")
+def t_pipeline_arg_whitelist():
+    plan = build_plan("run_x", ["probe", "prefilter", "check", "diagnose", "fix", "writeback", "report"],
+                      sources="", from_web=True,
+                      opts={"config": "c.json", "mcp_url": "u", "mcp_token": "t", "web_url": "w",
+                            "keyword": "k", "baseline": "b.json"})
+    by = {x["step"]: x["args"] for x in plan}
+    sup = {
+        "probe": {"--config", "--mcp-url", "--mcp-token", "--web-url"},
+        "prefilter": {"--in", "--from-web", "--out", "--lint-out", "--config", "--web-url"},
+        "check": {"--in", "--lint-in", "--out", "--config", "--mcp-url", "--mcp-token",
+                  "--keyword", "--batch-size"},
+        "diagnose": {"--in", "--out", "--config", "--mcp-url", "--mcp-token", "--keyword", "--limit"},
+        "fix": {"--in", "--from-web", "--sources", "--out", "--config", "--mcp-url", "--mcp-token",
+                "--web-url", "--keyword", "--max-rounds", "--fix-explore", "--only-rules", "--dry-run"},
+        "writeback": {"--fix", "--check", "--out", "--config", "--web-url", "--baseline",
+                      "--delete-failed", "--apply"},
+        "report": {"--prefilter", "--check", "--diagnose", "--fix", "--out", "--md"},
+    }
+    for st, argv in by.items():
+        flags = {a for a in argv if a.startswith("--")}
+        bad = flags - sup[st]
+        assert not bad, (st, sorted(bad))
+    assert "--keyword" not in by["prefilter"] and "--keyword" not in by["writeback"], by
+    assert "--keyword" in by["check"] and "--keyword" in by["diagnose"] and "--keyword" in by["fix"], by
+
+
 @case("编排：build_plan 步骤顺序完整且透传关键参数")
 def t_pipeline_plan():
     plan = build_plan("run_x", ["probe", "prefilter", "check", "diagnose", "fix", "writeback", "report"],
