@@ -1,5 +1,13 @@
 ---
 
+## [2026-12-31]
+
+### Fixed
+- **dir/Workbuddy专属/wechat-article-search：搜狗微信检索改走 `www.sogou.com/iweixin` 新入口，修复「出口 IP 封锁」误诊**：实测旧入口 `weixin.sogou.com/weixin?type=2` 已返回 HTTP 302（137 字节空壳页），而 `httpGet` 丢弃状态码且不跟随重定向 → 正文落入 `isAntiSpider` 长度兜底被误判为 `ANTI_SPIDER`，导致卡片 A 连续两轮被误记为 `antispider_partial`。修复：`search_wechat.js` 新增 `httpGetMeta`（暴露 statusCode、按 host 设 Host/Referer）、`buildIweixinUrl` 与 `parseArticlesFromIweixinHtml`（解析 Next.js 流式 SSR 的 `article.result-card`，直出 `mp.weixin.qq.com` 直链）；新入口优先、不可用才回退旧入口，瞬时失败做 2 次短退避重试；`--from-html` 同时兼容新旧入口 HTML。同步 `wechat-article-search/SKILL.md` 与 `wechat-article-to-ima/SKILL.md`（Cookie 改为可选、封锁判据改用新入口交叉验证、禁止再以旧入口空页判「出口 IP 封锁」）。验证：新增 `tests/fixtures/sogou_iweixin.html` 与 NW1–NW8 回归用例（`run_tests.js` 67 PASS / 0 FAIL、`test_cli_contract.js` 17/17、`--scope dir/Workbuddy专属 --project-tests` 15/15、Tier0/1 33 OK）；真实网络实测「工程总承包 -n 5」得 5 条、`-n 2 -r -d 365` 抓 6 条并 2/2 解析直链成功。
+
+### Changed
+- **meta / AGENTS.md §7.2：实测列由唯一生成器 `gen-registry-row.cjs --rewrite` 复采**：更新 `wechat-article-search`（14 文件 / 142304 B）与 `wechat-article-to-ima`（29 文件 / 537602 B）两行，并顺带校正 `workflow-distill`、`github-personal-manager` 两行既有陈旧实测值。
+
 ## [2026-12-30]
 
 ### Fixed

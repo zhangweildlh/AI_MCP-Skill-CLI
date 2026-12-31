@@ -281,28 +281,149 @@ async function requestText(options) {
 }
 
 /**
- * 发起HTTP GET请求
- * @param {string} url - 请求URL
- * @param {string} cookieStr - cookie字符串（可选）
- * @returns {Promise<string>} 响应HTML内容
+ * 发起HTTP GET请求（返回状态码/响应头/正文，供入口探测使用）
+ * ⚠️ 2026-12-31 修复：原 httpGet 只返回正文、丢弃 statusCode。搜狗旧入口
+ *   （weixin.sogou.com/weixin）已改为 302（137 字节的 "302 Found" 页），
+ *   不跟随重定向 → 正文极短 → isAntiSpider() 长度兜底判为反爬 → 误报「出口 IP 封锁」。
+ *   现同时返回状态码与响应头，调用方可据此区分「入口已失效」与「反爬拦截」。
+ * @param {string} url
+ * @param {string} cookieStr
+ * @returns {Promise<{statusCode: number, headers: Object, text: string}>}
  */
-async function httpGet(url, cookieStr = '') {
+async function httpGetMeta(url, cookieStr = '') {
+  const u = new URL(url);
   const headers = {
     ...HEADERS,
+    'Host': u.hostname,
+    'Referer': 'https://' + u.hostname + '/',
     'User-Agent': getRandomUserAgent(),
   };
   if (cookieStr) {
     headers['Cookie'] = cookieStr;
   }
 
-  const resp = await requestText({
+  return requestText({
     url,
     headers,
     timeoutMs: 30000,
     retries: 1,
   });
+}
 
+/**
+ * 发起HTTP GET请求
+ * @param {string} url - 请求URL
+ * @param {string} cookieStr - cookie字符串（可选）
+ * @returns {Promise<string>} 响应HTML内容
+ */
+async function httpGet(url, cookieStr = '') {
+  const resp = await httpGetMeta(url, cookieStr);
   return resp.text;
+}
+
+// ===== 新入口（www.sogou.com/iweixin）支持（2026-12-31 新增）=====
+// 背景：weixin.sogou.com/weixin?type=2 已改为 302（入口下线），旧解析器拿不到任何结果；
+// 搜狗现行微信垂类搜索入口为 www.sogou.com/iweixin?tab=weixin_vertical，服务端直出
+// 50 条结果（Next.js 流式 SSR 的 <div hidden id="S:N"><article class="result-card">），
+// 条目内直接给出 mp.weixin.qq.com 直链（含 src/timestamp/ver/signature），无需再走
+// weixin.sogou.com/link 中转解析。
+function buildIweixinUrl(query, page) {
+  return 'https://www.sogou.com/iweixin?tab=weixin_vertical&query=' + encodeURIComponent(query) + '&page=' + page;
+}
+
+const IWEIXIN_PAGE_MARKERS = ['data-probe-list', 'result-card', 'pc-search-results'];
+function isIweixinResultsPage(html) {
+  if (!html) return false;
+  return IWEIXIN_PAGE_MARKERS.some((m) => html.includes(m));
+}
+
+/** 解析新入口单条结果（<article class="result-card">…</article>） */
+function parseIweixinArticle(articleHtml) {
+  try {
+    // 标题锚点：优先 data-log 标注 linkid=title 的 <a>，回退第一个指向 mp.weixin 且含文本的 <a>
+    let title = '';
+    let url = '';
+    let mpAnchor = null;
+    const openTagRe = /<a\b[^>]*>/gi;
+    let m;
+    while ((m = openTagRe.exec(articleHtml)) !== null) {
+      const tag = m[0];
+      const hm = /href=["']([^"']*)["']/i.exec(tag);
+      if (!hm) continue;
+      const href = decodeUrlEntities(hm[1]);
+      if (!/mp\.weixin\.qq\.com/i.test(href)) continue;
+      if (!mpAnchor) mpAnchor = { href, tagIndex: m.index, tagLen: tag.length };
+      if (/linkid[^>]{0,40}title/i.test(tag)) {
+        const after = articleHtml.slice(m.index + tag.length);
+        const close = after.indexOf('</a>');
+        const t = htmlToText(close >= 0 ? after.slice(0, close) : '');
+        if (t) { title = t; url = href; break; }
+      }
+    }
+    if (!title && mpAnchor) {
+      const after = articleHtml.slice(mpAnchor.tagIndex + mpAnchor.tagLen);
+      const close = after.indexOf('</a>');
+      title = htmlToText(close >= 0 ? after.slice(0, close) : '');
+      url = mpAnchor.href;
+    }
+    if (!title || !url) return null;
+
+    // 摘要（p.text-yb-summary）
+    let summary = '';
+    const sumMatch = /<p\b[^>]*class=["'][^"']*text-yb-summary[^"']*["'][^>]*>([\s\S]*?)<\/p>/i.exec(articleHtml);
+    if (sumMatch) summary = htmlToText(sumMatch[1]);
+
+    // 来源与日期：两个 span.text-yb-caption（第一个=公众号名，最后=发布日期）
+    const caps = [];
+    const capRe = /<span\b[^>]*class=["'][^"']*text-yb-caption[^"']*["'][^>]*>([\s\S]*?)<\/span>/gi;
+    let cm;
+    while ((cm = capRe.exec(articleHtml)) !== null) {
+      const t = htmlToText(cm[1]);
+      if (t) caps.push(t);
+    }
+    const source = caps.length >= 1 ? caps[0] : '';
+    const dateStr = caps.length >= 2 ? caps[caps.length - 1] : '';
+
+    let datetime = '';
+    let dateText = '';
+    let timeDescription = '';
+    const dm = /^(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/.exec(dateStr);
+    if (dm) {
+      const y = dm[1];
+      const mo = String(dm[2]).padStart(2, '0');
+      const d = String(dm[3]).padStart(2, '0');
+      datetime = `${y}-${mo}-${d} 00:00:00`;
+      dateText = `${y}年${mo}月${d}日`;
+      timeDescription = dateStr;
+    }
+
+    return {
+      title,
+      url: url.replace(/^http:\/\/mp\.weixin\.qq\.com/i, 'https://mp.weixin.qq.com'),
+      summary,
+      datetime,
+      date_text: dateText,
+      date_description: timeDescription || dateText,
+      source,
+    };
+  } catch (error) {
+    console.error('解析新入口文章失败:', error.message);
+    return null;
+  }
+}
+
+/** 从新入口页面 HTML 解析文章列表（50 条/页） */
+function parseArticlesFromIweixinHtml(html, maxResults) {
+  if (!html) return [];
+  const articles = [];
+  const re = /<article\b[^>]*class=["'][^"']*result-card[^"']*["'][^>]*>[\s\S]*?<\/article>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    if (articles.length >= maxResults) break;
+    const a = parseIweixinArticle(m[0]);
+    if (a) articles.push(a);
+  }
+  return articles;
 }
 
 // 搜狗「合法空结果页」的判定标记：命中任一即认定是正常的「没搜到」页面，而非反爬拦截页。
@@ -832,45 +953,79 @@ async function searchWechatArticles(query, maxResults = 10, resolveRealUrl = fal
   let lastError = null; // 记录首个非反爬的请求失败，用于区分「请求失败」与「确实没搜到」
   const pagesNeeded = Math.ceil(targetRaw / 10);
 
+  // 入口选择状态：null=未定、'iweixin'=新入口（首选）、'legacy'=旧入口（已 302 失效的兼容回退）
+  let entry = null;
+
   while (articles.length < targetRaw && page <= pagesNeeded) {
     try {
-      // 构建搜索URL
-      const encodedQuery = encodeURIComponent(query);
-      const url = `https://weixin.sogou.com/weixin?query=${encodedQuery}&s_from=input&_sug_=n&type=2&page=${page}&ie=utf8`;
+      let parsed = [];
 
-      // 请求搜索页：默认不带跨域 cookie（避免触发反爬）；若提供浏览器 cookie（来自 chrome-devtools
-      // 过验证码后提取的登录态），则带上以绕过 antispider（浏览器驱动降级路径）。
-      const html = await httpGet(url, cookieStr);
-
-      // 反爬护栏：命中 antispider 拦截页时明确抛出，避免静默返回 total=0 误导用户
-      if (isAntiSpider(html)) {
-        if (!cookieStr) {
-          // ⚠️ 2026-11-16 修复（建议 1 · 文案事实错误 + 事实核验）：
-          //   原文案硬编码了「验证页：https://weixin.sogou.com/weixin?type=2&query=<词>」并要求
-          //   「打开验证页过码」。但该 URL **就是搜索结果页本身**，搜狗的真实验证码页是
-          //   weixin.sogou.com/antispider/（不可直接导航）。实测打开该 URL 得到
-          //   hasAntispider=false / hasNewsList=true / liCount=10 的**正常搜索结果页**，
-          //   物理上不存在验证码 —— 按旧文案行事会向用户下达一个前提为假的指令。
-          //   现改为：① 明确拦截页的真实形态；② 把「零人工取凭据」列为首选；
-          //   ③ 人工过码降级为「确系验证码页出现时」的兜底分支。
-          throw new Error('ANTI_SPIDER: 搜狗微信触发反爬拦截（antispider），本次请求被拦截，无法获取文章列表。\n' +
-            '⚠️ 拦截页是 weixin.sogou.com/antispider/（**不可直接导航**，无法靠「打开某个页面过码」解决）。\n' +
-            '处置顺序（由轻到重，先走零人工路径）：\n' +
-            '  1) 稍后重试（会话维风控通常随时间解除；IP 维锁封不会）；\n' +
-            '  2) 零人工取凭据：经 chrome-devtools 的 localization/start.cjs 拉起真实调试浏览器（可见窗口、带调试端口），\n' +
-            '     先访问 https://www.sogou.com/ 主域种下会话标识，再访问 https://weixin.sogou.com/ 搜索页，\n' +
-            '     然后运行 node "<wechat-article-search 技能目录>/scripts/get_sogou_cookie.js" 取回 Cookie\n' +
-            '     （须 SNUID / SUID / SUV 三键齐全，退出码 0 才可用），以 -c "<cookie>" 重试；\n' +
-            '  3) 仅当上述仍失败、且浏览器中**确实出现**验证码页需要人工点选时，才请用户手动完成人机验证后重取 Cookie；\n' +
-            '  4) 更换网络出口 IP（IP 维锁封的唯一解法，Cookie 方案无法覆盖）。');
+      // 方案 A（首选，2026-12-31 修复）：新入口 www.sogou.com/iweixin?tab=weixin_vertical。
+      //   旧入口 weixin.sogou.com/weixin?type=2 已 302（137 字节 "302 Found" 页）→ 正文极短 →
+      //   被 isAntiSpider 的长度兜底误判成「反爬 / 出口 IP 封锁」，导致全量误诊连锁。
+      //   新入口 200 + Next.js 流式 SSR（<article class="result-card">）直出 50 条，且条目内即为
+      //   mp.weixin.qq.com 直链（无需再走 weixin.sogou.com/link 中转解析）。
+      if (entry !== 'legacy') {
+        // 新入口偶发瞬时 302/限流（实测 2026-12-31：首次调用失败、复跑成功）；
+        // 先做 2 次短退避重试，仍不可用才判定新入口失效并回退旧入口。
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const newResp = await httpGetMeta(buildIweixinUrl(query, page), cookieStr);
+            if (newResp.statusCode === 200 && isIweixinResultsPage(newResp.text)) {
+              entry = 'iweixin';
+              parsed = parseArticlesFromIweixinHtml(newResp.text, targetRaw - articles.length);
+              break;
+            }
+            if (attempt < 2) { await sleep(800 + attempt * 800); continue; }
+            if (entry === null) entry = 'legacy';
+            console.error(`[入口] 新入口不可用（HTTP ${newResp.statusCode}），回退旧入口`);
+          } catch (newErr) {
+            if (attempt < 2) { await sleep(800 + attempt * 800); continue; }
+            if (entry === 'iweixin') throw newErr;
+            if (entry === null) entry = 'legacy';
+          }
         }
-        throw new Error('ANTI_SPIDER: 即便携带浏览器 cookie 仍被拦截 —— cookie 可能已失效或不完整（缺 SNUID/SUID/SUV 任一即视为残缺）。\n' +
-          '请按零人工路径重新取完整三键 Cookie：先访问 https://www.sogou.com/ 主域，再访问微信搜索页，\n' +
-          '然后运行 node scripts/get_sogou_cookie.js（退出码 0 = 三键齐全，退出码 3 = 残缺）。若确系 IP 维锁封，只能更换网络出口 IP。');
       }
 
-      const remaining = targetRaw - articles.length;
-      const parsed = parseArticlesFromSearchHtml(html, remaining);
+      // 方案 B（兼容旧入口）：仅在新入口不可用（非 200 或无结果页特征）时启用，保留旧契约与回归用例
+      if (entry === 'legacy') {
+        const encodedQuery = encodeURIComponent(query);
+        const url = `https://weixin.sogou.com/weixin?query=${encodedQuery}&s_from=input&_sug_=n&type=2&page=${page}&ie=utf8`;
+
+        // 请求搜索页：默认不带跨域 cookie（避免触发反爬）；若提供浏览器 cookie（来自 chrome-devtools
+        // 过验证码后提取的登录态），则带上以绕过 antispider（浏览器驱动降级路径）。
+        const html = await httpGet(url, cookieStr);
+
+        // 反爬护栏：命中 antispider 拦截页时明确抛出，避免静默返回 total=0 误导用户
+        if (isAntiSpider(html)) {
+          if (!cookieStr) {
+            // ⚠️ 2026-11-16 修复（建议 1 · 文案事实错误 + 事实核验）：
+            //   原文案硬编码了「验证页：https://weixin.sogou.com/weixin?type=2&query=<词>」并要求
+            //   「打开验证页过码」。但该 URL **就是搜索结果页本身**，搜狗的真实验证码页是
+            //   weixin.sogou.com/antispider/（不可直接导航）。实测打开该 URL 得到
+            //   hasAntispider=false / hasNewsList=true / liCount=10 的**正常搜索结果页**，
+            //   物理上不存在验证码 —— 按旧文案行事会向用户下达一个前提为假的指令。
+            //   现改为：① 明确拦截页的真实形态；② 把「零人工取凭据」列为首选；
+            //   ③ 人工过码降级为「确系验证码页出现时」的兜底分支。
+            throw new Error('ANTI_SPIDER: 搜狗微信触发反爬拦截（antispider），本次请求被拦截，无法获取文章列表。\n' +
+              '⚠️ 拦截页是 weixin.sogou.com/antispider/（**不可直接导航**，无法靠「打开某个页面过码」解决）。\n' +
+              '处置顺序（由轻到重，先走零人工路径）：\n' +
+              '  1) 稍后重试（会话维风控通常随时间解除；IP 维锁封不会）；\n' +
+              '  2) 零人工取凭据：经 chrome-devtools 的 localization/start.cjs 拉起真实调试浏览器（可见窗口、带调试端口），\n' +
+              '     先访问 https://www.sogou.com/ 主域种下会话标识，再访问 https://weixin.sogou.com/ 搜索页，\n' +
+              '     然后运行 node "<wechat-article-search 技能目录>/scripts/get_sogou_cookie.js" 取回 Cookie\n' +
+              '     （须 SNUID / SUID / SUV 三键齐全，退出码 0 才可用），以 -c "<cookie>" 重试；\n' +
+              '  3) 仅当上述仍失败、且浏览器中**确实出现**验证码页需要人工点选时，才请用户手动完成人机验证后重取 Cookie；\n' +
+              '  4) 更换网络出口 IP（IP 维锁封的唯一解法，Cookie 方案无法覆盖）。');
+          }
+          throw new Error('ANTI_SPIDER: 即便携带浏览器 cookie 仍被拦截 —— cookie 可能已失效或不完整（缺 SNUID/SUID/SUV 任一即视为残缺）。\n' +
+            '请按零人工路径重新取完整三键 Cookie：先访问 https://www.sogou.com/ 主域，再访问微信搜索页，\n' +
+            '然后运行 node scripts/get_sogou_cookie.js（退出码 0 = 三键齐全，退出码 3 = 残缺）。若确系 IP 维锁封，只能更换网络出口 IP。');
+        }
+
+        parsed = parseArticlesFromSearchHtml(html, targetRaw - articles.length);
+      }
+
       if (parsed.length === 0) break;
       articles.push(...parsed);
 
@@ -990,7 +1145,10 @@ async function main() {
       // 未走 -r 直链解析，显式给每篇补 url_resolved=false，交由下游 resolve_midlink 处理中转链接。
       const fs = require('fs');
       const html = fs.readFileSync(fromHtml, 'utf-8');
-      articles = parseArticlesFromSearchHtml(html, num).map((a) => ({ ...a, url_resolved: false }));
+      // 离线解析同时支持旧入口（ul.news-list）与新入口（article.result-card，www.sogou.com/iweixin）
+      let parsedOffline = parseArticlesFromSearchHtml(html, num);
+      if (parsedOffline.length === 0) parsedOffline = parseArticlesFromIweixinHtml(html, num);
+      articles = parsedOffline.map((a) => ({ ...a, url_resolved: false }));
     } else {
       console.error(`正在搜索: "${query}"...`);
       articles = await searchWechatArticles(query, num, resolveRealUrl, days, cookieStr);
@@ -1020,7 +1178,11 @@ async function main() {
 // 导出模块供其他脚本使用
 module.exports = {
   searchWechatArticles,
-  parseArticlesFromSearchHtml
+  parseArticlesFromSearchHtml,
+  parseArticlesFromIweixinHtml,
+  parseIweixinArticle,
+  isIweixinResultsPage,
+  buildIweixinUrl
 };
 
 // 如果直接运行此脚本

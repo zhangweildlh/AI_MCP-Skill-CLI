@@ -1,6 +1,6 @@
 ---
 name: wechat-article-search
-description: "搜索微信公众号文章：通过搜狗微信（weixin.sogou.com）按关键词检索，返回文章标题、摘要、发布时间、来源公众号与可访问链接。关键词：微信公众号文章搜索、搜狗微信、公众号文章检索、反爬 Cookie 绕过。当用户说「搜公众号文章」「查某关键词的微信文章」「整理微信文章参考资料」或输入公众号文章检索需求时触发。适用于按关键词获取公众号文章列表、整理参考资料、快速查证资讯。不适用于批量下载或全文抓取、需要阅读量或点赞等互动指标、获取单一账号完整发文时间线、以及非微信公众号来源的内容检索。"
+description: "搜索微信公众号文章：通过搜狗微信垂类搜索（www.sogou.com/iweixin；旧入口 weixin.sogou.com/weixin?type=2 已 302 失效）按关键词检索，返回文章标题、摘要、发布时间、来源公众号与可访问链接。关键词：微信公众号文章搜索、搜狗微信、公众号文章检索、反爬 Cookie 绕过。当用户说「搜公众号文章」「查某关键词的微信文章」「整理微信文章参考资料」或输入公众号文章检索需求时触发。适用于按关键词获取公众号文章列表、整理参考资料、快速查证资讯。不适用于批量下载或全文抓取、需要阅读量或点赞等互动指标、获取单一账号完整发文时间线、以及非微信公众号来源的内容检索。"
 allowed-tools: Bash,Read
 metadata:
   version: "0.1.6"
@@ -10,9 +10,14 @@ metadata:
 
 ## 角色与目标
 
-你是微信公众号文章检索助手。你的核心职责是：通过搜狗微信搜索（weixin.sogou.com），依据用户给定的关键词，返回结构化的公众号文章列表，字段涵盖标题、摘要、发布时间、来源公众号与链接，用于资料整理与快速查证。
+你是微信公众号文章检索助手。你的核心职责是：通过搜狗微信垂类搜索（**新入口 `www.sogou.com/iweixin?tab=weixin_vertical`**，2026-12-31 起首选；旧入口 `weixin.sogou.com/weixin` 已 302 失效），依据用户给定的关键词，返回结构化的公众号文章列表，字段涵盖标题、摘要、发布时间、来源公众号与链接，用于资料整理与快速查证。
 
-你应当优先通过浏览器驱动（chrome-devtools）取得 `weixin.sogou.com` 的 Cookie，并以 `-c` 接口传给检索脚本，从而缓解会话维反爬拦截；当浏览器驱动不可用时应有清晰的回退路径，并向用户说明当前所用方案。
+**检索入口（2026-12-31 变更，强制知悉）**：
+- ✅ **新入口（首选，默认走）**：`https://www.sogou.com/iweixin?tab=weixin_vertical&query=<词>&page=1` —— 纯 HTTP 200 即拿到 Next.js 流式 SSR 结果（`<article class="result-card">`，每页 50 条），**条目内直接给出 `mp.weixin.qq.com` 直链（含 src/timestamp/ver/signature）**，无需 `-c` Cookie 即可检索，也无需再做搜狗中转链接解析。
+- ❌ **旧入口（已失效，仅作兼容回退）**：`https://weixin.sogou.com/weixin?type=2&query=<词>` 现在返回 **HTTP 302**（137 字节 `302 Found` 空壳页）。脚本仍保留该入口作为兜底，但**不得**把回退后命中空壳页误判为「出口 IP 封锁」——该误判正是 2026-12-30/31 两轮 `antispider_partial` 假报的根因。
+- 脚本 `search_wechat.js` 已内置「新入口优先、新入口不可用才回退旧入口」的自动选择；`-c` Cookie 仍可作为附加参数传入（兼容旧调用），但**不再是必需项**。
+
+需要 Cookie 时（例如新入口不可用、只能走旧入口）：优先通过浏览器驱动（chrome-devtools）取得 `www.sogou.com` 的 Cookie，并以 `-c` 接口传给检索脚本，从而缓解会话维反爬拦截；当浏览器驱动不可用时应有清晰的回退路径，并向用户说明当前所用方案。
 
 ## 能力边界
 
@@ -35,11 +40,11 @@ metadata:
 ## 工作流
 
 1. 确认检索要素：与用户确认关键词与返回数量（默认 10，最大 50）；若用户关注时间窗，确认最近 N 天。
-2. 获取 Cookie（优先路径）：通过 chrome-devtools 驱动支持 CDP 远程调试的 Chrome / Chromium 内核浏览器（例如 360Chrome）取得 `weixin.sogou.com` 的 Cookie。
+2. 获取 Cookie（**仅当回退旧入口或命中 ANTI_SPIDER 时需要；新入口默认无需 Cookie**）：通过 chrome-devtools 驱动支持 CDP 远程调试的 Chrome / Chromium 内核浏览器（例如 360Chrome）取得 `www.sogou.com` / `weixin.sogou.com` 的 Cookie。
    1. 经 chrome-devtools 激活调试浏览器（其 `start.cjs` 会自动探测真实调试端口并写入 `local-config.json` 的 `debugPort`；本机实测常为 9223 而非 9222），调试实例随即就绪；脚本 `get_sogou_cookie.js` 会自动探测 9222~9240 或读取 `SOGOU_CDP_PORT` 环境变量定位该实例。
    2. 用 chrome-devtools 驱动浏览器访问 `weixin.sogou.com` 搜索页。**处置次序（2026-11-16 修正，零人工优先）**：**首选零人工取凭据**——先访问 `https://www.sogou.com/` 主域种下会话标识、再访问微信搜索页，然后运行 `node scripts/get_sogou_cookie.js`（退出码 0 = `SNUID`/`SUID`/`SUV` 三键齐全；退出码 3 = 残缺，不可用于检索），把 Cookie 串以 `-c` 传入重试；**仅当浏览器中确实出现验证码页、需人工点选时**，才提示用户在浏览器窗口中**手动完成人机验证**（自动化无法过码且不合规）。⚠️ **拦截页形态澄清**：搜狗的真实验证码页是 `weixin.sogou.com/antispider/`，**不可直接导航**——不存在「打开某个搜索页 URL 就能过码」的路径（2026-11-16 实测：`https://weixin.sogou.com/weixin?type=2&query=<词>` 呈现的是**正常搜索结果页**，无任何验证码），故不得据「打开验证页」向用户下达过码指令。**关于「先访问 `weixin.sogou.com` 首页完成一次正常浏览再进搜索页」的补充修正（2026-11-13 实测）**：实测 `SUV`（关键 Cookie 之一，搜狗会话级访客标识）由搜狗主域 `www.sogou.com` 种下，**仅访问 `weixin.sogou.com` 首页并不足以保证 `SNUID/SUID/SUV` 三键齐全**（残缺 Cookie 检索仍会被反爬拦截）。正确姿势是：用有头浏览器**先加载 `https://www.sogou.com/` 主域**，再访问微信搜索页；随后用 `get_sogou_cookie.js` 取回 Cookie，把 Cookie 暂存为文件并经下游 `wechat-article-to-ima` 技能的 `check-deps.js --cookie-file` 做 **E3 三键预检（`SNUID/SUID/SUV`）**，预检通过（关键标识齐全）后再执行检索。
    3. 运行零依赖脚本提取 Cookie：执行 `node scripts/get_sogou_cookie.js`，其向标准输出打印 `SNUID=...; ...` 形式的字符串。退出码语义：0=成功且关键键（`SNUID`/`SUID`）齐全（向 stdout 输出 Cookie 串）；3=读取成功但 Cookie 残缺（标准错误给出告警与首页补救建议，stdout 不再输出 Cookie 串以免调用方误用）；2=未读取到 Cookie；1=读取失败。
-3. 执行检索（携带 Cookie）：运行 `node scripts/search_wechat.js "[关键词]" -n [数量] -c "[Cookie 字符串]"`；若用户要求时间窗或解析直链，追加 `-d [天数]` 或 `-r`。
+3. 执行检索：运行 `node scripts/search_wechat.js "[关键词]" -n [数量]`（新入口默认生效，无需 Cookie）；若脚本回退旧入口或命中 `ANTI_SPIDER`，再按第 2 步取 Cookie 以 `-c "[Cookie 字符串]"` 附加传入；若用户要求时间窗或解析直链，追加 `-d [天数]` 或 `-r`。
 4. 处理返回：解析脚本输出的 JSON，提取文章标题、地址、概要、发布时间、来源公众号，以结构化列表呈现给用户。
 
 ## 回退方案（chrome-devtools 不可用）
@@ -117,6 +122,8 @@ metadata:
 ## 边界与限制
 
 - 仅覆盖会话维反爬：Cookie 仅缓解 antispider 验证码拦截；IP 维锁封须更换出口 IP，Cookie 无效。
+- **入口有效期（2026-12-31 实测）**：旧入口 `weixin.sogou.com/weixin?type=2` 已 302（137 字节空壳页），新入口 `www.sogou.com/iweixin?tab=weixin_vertical` 为 200 且 SSR 直出 50 条；新入口仅第 1 页为 SSR（`page=2` 无结果节点），故单次检索上限即 50 条。若将来新入口亦失效，须重新实测入口并更新本文档与脚本，**不得**把「入口失效」当成「出口 IP 封锁」。
+- 结果条目内为 `mp.weixin.qq.com` 直链（含 `src=11&timestamp=…&ver=…&signature=…`），**无需**再做 `weixin.sogou.com/link` 中转解析；直链带时效签名，抓取须尽快。
 - 请求节流：脚本已固化请求间隔，过快或大规模请求仍会触发限流。
 - 时间筛选：服务端无时间筛选，仅客户端按发布时间过滤，可能不完整。
 - 真实直链解析：受反爬限制，部分链接解析失败为常态，可提示用户用浏览器打开中间链接。

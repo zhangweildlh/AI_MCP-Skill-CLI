@@ -35,7 +35,9 @@ function fakeHttpsRequest(reqOptions, cb) {
     headers: reqOptions.headers || {},
   });
   let res;
-  if (reqOptions.path.startsWith('/weixin')) {
+  if (reqOptions.path.startsWith('/iweixin')) {
+    res = makeRes(200, {}, state.iweixinHtml || '');
+  } else if (reqOptions.path.startsWith('/weixin')) {
     res = makeRes(200, {}, state.searchHtml);
   } else if (reqOptions.path.startsWith('/link')) {
     const r = state.resolve || { statusCode: 302, headers: { location: 'https://mp.weixin.qq.com/s?default=1' }, body: '' };
@@ -347,6 +349,40 @@ async function main() {
     const r2 = await runCookieScript(Object.assign({}, process.env, { SOGOU_CDP_PORT: String(port) }));
     check('G4-无CDP→退出码为1', r2.status === 1, 'status=' + r2.status);
     check('G5-无CDP→stderr 明确报错', /无法连接/.test(r2.stderr || ''), (r2.stderr || '').trim().slice(0, 140));
+  }
+
+  console.log('\n[Step4/回归] 新入口 www.sogou.com/iweixin 解析与优先路径（2026-12-31 新增）');
+  {
+    const IWEIXIN = read(path.join(FX, 'sogou_iweixin.html'));
+    // 解析器：article.result-card → 2 条，字段齐全
+    const iArts = context.parseArticlesFromIweixinHtml(IWEIXIN, 10);
+    check('NW1-新入口解析出 2 条', iArts.length === 2, 'got ' + iArts.length);
+    check('NW2-标题/来源/日期字段正确',
+      iArts[0] && iArts[0].title === '测试标题一' && iArts[0].source === '测试公众号'
+      && iArts[0].datetime === '2026-04-01 00:00:00' && iArts[0].date_text === '2026年04月01日',
+      JSON.stringify(iArts[0] && { t: iArts[0].title, s: iArts[0].source, d: iArts[0].datetime }));
+    check('NW3-摘要正确', iArts[0] && iArts[0].summary === '测试摘要一', iArts[0] && iArts[0].summary);
+    check('NW4-URL 已解码且为 https 直链',
+      iArts.every((a) => a.url.startsWith('https://mp.weixin.qq.com/s?') && !a.url.includes('&amp;')),
+      JSON.stringify(iArts.map((a) => a.url)));
+    // 优先路径：新入口有结果时，不应再请求旧入口 /weixin
+    state.iweixinHtml = IWEIXIN;
+    resetRequests();
+    const viaNew = await context.searchWechatArticles('工程总承包', 10, false, 0, '');
+    check('NW5-新入口优先返回结果', viaNew.length === 2 && viaNew[0].title === '测试标题一', 'got ' + viaNew.length);
+    check('NW6-新入口命中后不再请求旧入口',
+      !state.requests.some((r) => r.path.startsWith('/weixin')), JSON.stringify(state.requests.map((r) => r.path.slice(0, 20))));
+    check('NW7-新入口请求路径为 /iweixin 且 tab=weixin_vertical',
+      state.requests.some((r) => r.path.startsWith('/iweixin') && r.path.includes('tab=weixin_vertical')),
+      JSON.stringify(state.requests.map((r) => r.path.slice(0, 60))));
+    // 新入口无结果页特征（空响应）→ 回退旧入口（兼容既有行为）
+    state.iweixinHtml = '';
+    state.searchHtml = NORMAL;
+    resetRequests();
+    const viaLegacy = await context.searchWechatArticles('工程总承包', 10, false, 0, '');
+    check('NW8-新入口不可用时回退旧入口', viaLegacy.length === 4
+      && state.requests.some((r) => r.path.startsWith('/weixin')));
+    state.iweixinHtml = '';
   }
 
   console.log('\n================ 结果 ================');
