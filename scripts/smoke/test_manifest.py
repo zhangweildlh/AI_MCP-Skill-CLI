@@ -229,6 +229,15 @@ TEST_ENTRIES = [
          kind="regression", risk="offline",
          note="结构审计脚本自检（未经逐行核验；若实际触网请改标 needs-api）"),
 
+    # ---- dir/legado-source-doctor ----
+    dict(scope="dir/legado-source-doctor", name="doctor-selftest",
+         path="legado-source-doctor/scripts/selftest.py",
+         cmd=[PYTHON, "legado-source-doctor/scripts/selftest.py"], shell=False,
+         kind="regression", risk="offline",
+         note="书源五链路体检与自动精修纯函数回归（44 项，不触网、不依赖设备）；"
+              "覆盖失效口径/UNJUDGED、静态校验 12 类规则、R1–R3/S1 候选、复验门、"
+              "断点回放、基线保态、报告守恒与编排计划"),
+
     # ---- meta（Memory-Data）----
     dict(scope="meta", name="mem-system", path="Memory-Data/test_memory_system.py",
          cmd=[PYTHON, "Memory-Data/test_memory_system.py"], shell=False,
