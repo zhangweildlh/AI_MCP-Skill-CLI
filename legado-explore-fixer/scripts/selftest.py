@@ -29,6 +29,8 @@ from common import (classify_detect_log, classify_explore, container_admission_v
                     UNFIXABLE_CAUSES)
 from align_file_from_web import align_from_remote
 from apply_to_file import apply_changes, integrity, reorder_entry_ex, sanitize_rule
+from browser_probe import (_parse_selected_page_id, build_targets, consume,
+                           detect_capabilities)
 from container_rules import (classify_container_fields, classify_http,
                              diagnose_container, stability_verdict)
 from explore_lint import (browser_api_issues, java_api_issues, lint_explore_url,
@@ -1027,6 +1029,61 @@ def test_rank_entry_noise_title_downweight():
     assert ordered[0] == real and len(ordered) == 2
 
 
+# ---------- 本轮吸收（v1.4.0）：浏览器取证通道（探测/编排/消费） ----------
+def test_browser_probe_detect_and_targets():
+    # 探测降级：技能目录不存在时 available=False 且带可读原因（优雅降级契约）
+    old = os.environ.get("CHROME_DEVTOOLS_SKILL_DIR")
+    os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = os.path.join(os.sep, "no", "such", "dir")
+    try:
+        caps = detect_capabilities()
+        assert caps["available"] is False and caps["reasons"], caps
+        assert caps["skill_dir"] == ""
+    finally:
+        if old is None:
+            os.environ.pop("CHROME_DEVTOOLS_SKILL_DIR", None)
+        else:
+            os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = old
+    # 页列表文本解析（宿主 CLI 输出契约）
+    text = "## Pages\n1: 新标签页 (chrome://newtab/)\n2: 示例 (https://a.com) [selected]"
+    assert _parse_selected_page_id(text) == 2
+    assert _parse_selected_page_id("## Pages\n1: x") is None
+    # 目标构造：非 PASS 源取首个像书单页的分类入口
+    sources = [{"bookSourceName": "甲", "bookSourceUrl": "https://a.com",
+                "exploreUrl": "分类::https://a.com/sort/1"}]
+    detect_rows = [{"url": "https://a.com", "bucket": "FAIL"}]
+    ts = build_targets(sources, detect_rows)
+    assert len(ts) == 1 and ts[0]["kind_url"] == "https://a.com/sort/1"
+    detect_rows[0]["bucket"] = "PASS"
+    assert build_targets(sources, detect_rows) == []  # PASS 源排除
+
+
+def test_browser_probe_consume(tmpdir=None):
+    # 产物消费契约：取证 JSON（渲染 HTML + 原始特征）→ 候选 + 预验
+    import tempfile
+    d = tempfile.mkdtemp()
+    html = ('<ul class="books"><li><a href="/book/1">书一</a></li>'
+            '<li><a href="/book/2">书二</a></li><li><a href="/book/3">书三</a></li></ul>')
+    rec = {"name": "示例源", "url": "https://a.com", "kind_url": "https://a.com/sort",
+           "render_kind": "csr", "error": "",
+           "probe": {"url": "https://a.com/sort", "title": "分类", "linkCount": 3,
+                     "bodyTextLen": 60,
+                     "containers": [["ul.books", 3]],
+                     "raw": {"status": 200, "len": 800, "anchors": 0, "sample": ""},
+                     "html": html}}
+    import json as _json
+    with open(os.path.join(d, "示例源.json"), "w", encoding="utf-8") as f:
+        f.write(_json.dumps(rec, ensure_ascii=False))
+    with open(os.path.join(d, "manifest.json"), "w", encoding="utf-8") as f:
+        f.write(_json.dumps({"items": []}))
+    rows = consume(d)
+    assert len(rows) == 1, rows
+    r = rows[0]
+    assert r["source"] == "browser" and r["render_kind"] == "csr"
+    assert r["candidates"] and r["preflight_keep"] >= 1, r
+    assert any(c.get("bookList") for c in r["candidates"])
+    assert os.path.isfile(os.path.join(d, "candidates_from_browser.json"))
+
+
 def main():
     p = argparse.ArgumentParser(description="离线回归自检（无需手机端在线）")
     p.add_argument("--cache-dir", default="_work", help="真实快照缓存目录")
@@ -1077,6 +1134,8 @@ def main():
     case("静态校验：宽松告警与接口提示", test_lint_lenient_and_api_hint)
     case("复测：接口地址降权", test_rank_entry_non_page_downweight)
     case("URL选项解析与GSON宽松对齐", test_split_url_options)
+    case("浏览器取证：探测降级与目标构造", test_browser_probe_detect_and_targets)
+    case("浏览器取证：产物消费契约", test_browser_probe_consume)
     case("请求规格构造（method/body/headers）", test_parse_url_options_request)
     case("复测：噪声入口标题降权", test_rank_entry_noise_title_downweight)
     for name, passed, err in CASES:

@@ -2,7 +2,7 @@
 name: legado-explore-fixer
 description: 阅读（Legado）书源「发现分类规则 + URL 边界 + 发现容器」专项检测修复技能：对一批书源执行发现链路静态校验、全量实测、多入口复测、DOM/JSON 逆向与真机精修、书源文件与手机端保态写回、发现容器准入剔除与分层诊断修复闭环，并给出三层终检与数量守恒报告。关键词：发现页、发现分类、发现容器、exploreUrl、ruleExplore、发现规则失效、分类入口、URL 边界、发现页无书、容器追加、容器剔除、发现规则修复。触发词：发现页、发现分类、发现容器、exploreUrl、ruleExplore、发现规则失效、分类入口、URL 边界、发现页无书、容器追加、容器剔除、发现规则修复。当用户说「修发现页」「发现页没书」「发现规则失效」「治理发现容器」时触发，或提交书源 JSON 要求体检发现链路时触发。适用于 Legado 发现链路与发现容器治理场景。不适用于搜索/详情/目录/正文链路修复、单站从零编写新书源、订阅源与朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # Legado 发现链路专项体检与容器治理（legado-explore-fixer）
@@ -18,7 +18,18 @@ metadata:
 | 判定口径：什么算通过、什么算失效 | `## 4. 判定口径` |
 | 七个阶段各自做什么 | `## 5. 阶段流程` |
 | 每个脚本的职责与参数 | `## 6. 脚本索引` |
-| 端点、凭据、路径如何配置 | `## 7. 配置与跨机兼容` |
+| 浏览器取证通道如何启用与编排 | `## 6.1 浏览器取证通道` |
+| 端点、凭据、路径如何配置 | `## 6.1 浏览器取证通道（外部技能编排，非内置依赖）
+
+App 引擎与本机直探双通道失败时（CSR 空壳页、登录重定向、接口拦截），可启用**第三观测点**：本地有头浏览器。该通道经**外部技能编排**实现，契约如下：
+
+- **探测前置（首次调用前执行一次）**：`python browser_probe.py --mode detect`——依次探测 ① 宿主环境中是否安装 chrome-devtools 技能（约定位置 `~/.workbuddy/skills/chrome-devtools`，可用环境变量 `CHROME_DEVTOOLS_SKILL_DIR` 显式指定，不硬编码路径）；② 其 CLI 编排入口 `localization/cli_run.cjs` 就绪；③ 本地有头浏览器调试端口可连接（指针消费宿主技能 `local-config.json` 的端口，扫描 9222-9240 兜底）。任一不成立 → 输出 `BROWSER_PROBE_UNAVAILABLE` 并以退出码 0 结束（优雅降级，不报错、不阻塞链路）；成立 → `BROWSER_PROBE_READY` 后方可调用。
+- **编排（取证）**：`python browser_probe.py --mode drive --sources _work/sources.json --detect _work/detect_result.json --out _work/browser_probe`——自动选取非 PASS 源的分类入口，经宿主技能 CLI 以子进程方式驱动有头浏览器逐源取证（渲染 DOM 统计、原始响应特征 CSR 判定），产物落 `<out>/<源名>.json` 与 `manifest.json`。只产取证产物，不产结论。
+- **消费（候选）**：`python browser_probe.py --mode consume --out _work/browser_probe`——读取证产物派生候选规则并过 `rule_sim` 预验，输出与探测候选同构的 `candidates_from_browser.json`，可并入精修链路实测。
+- **独立性红线**：chrome-devtools 与本技能是两个相互独立的技能——本技能不内嵌、不复制其任何代码或文件，仅通过「约定位置探测 + 环境变量覆盖 + 子进程 CLI 编排 + 产物文件消费」四类指针协作；宿主技能未安装或浏览器不可用时本通道自动停用，其余链路不受影响。
+- **产物契约**：单源取证 JSON 含 `name/url/kind_url/render_kind（CSR 空壳与拦截页判定）/probe.html（渲染后 HTML）/probe.raw（原始响应特征）`；消费端按 `render_kind` 与预验结果过滤。
+
+## 7. 配置与跨机兼容` |
 | 哪些动作必须人工确认 | `## 8. 红线与人工确认点` |
 
 配套 references 位于技能根目录的 references 目录，共三篇：发现链路阶段细则、容器准入剔除与五层判据、方法论与生态参考。
@@ -93,6 +104,7 @@ metadata:
 | 6- 报告 | `explore_report.py` | 数量守恒报告（JSON + Markdown） |
 | 6+ 至 6+++ 维护段 | `prune_dead_containers.py`、`diagnose_containers.py`、`repair_containers.py`、`align_file_from_web.py` | 预览清单与执行结果 |
 | 编排 | `explore_pipeline.py` | 14 步一键计划与逐步执行（写操作默认预览） |
+| 取证 | `browser_probe.py` | 浏览器取证通道（外部技能编排）：探测宿主浏览器技能与有头浏览器 → 经其 CLI 编排逐源取证（渲染 DOM/原始响应特征）→ 产物消费为候选规则；能力不成立时优雅降级 |
 
 各阶段目标：阶段 0 确认来源与目标分组并取实时快照；阶段 0- 先做离线静态体检，把配置层错误挡在实测之前；阶段 1 逐源实测发现页书籍总数并给出未判定分桶；阶段 2 区分入口错配与规则失效；阶段 3 抓分类页结构（HTML 或 JSON/JSONP）自动派生候选并真机实测择优；阶段 4 写回入口顺序与发现规则并自动备份、留台账；阶段 5 保态同步并按准入判据追加容器；阶段 6 逐层核验并输出单一权威结论；报告与维护段负责数量守恒、既有容器复测剔除、分层诊断修复与外部实时态对齐。
 
@@ -109,7 +121,7 @@ metadata:
 | 底座 | `common.py` | 公共函数：分类入口解析与降级（宽松 JSON / JS 静态 URL 提取 / URL 前缀拼接剥离）、URL 归一化（页码表达式按 page=1 求值）、URL 尾部选项解析（GSON 宽松对齐：method/body/charset/headers，从末尾配平切分）、检测日志归一（含 UNJUDGED 分桶）、根因判定、容器列表截断安全计数、逐源精确覆盖矩阵、URL 边界统计、长任务进度与超时 |
 | 底座 | `rule_sim.py` | 离线迷你规则引擎（纯标准库）：Legado 链式语法/CSS 子集/JsonPath 子集求值，候选规则本机预验（条目数/好链占比/书名像样度质量门）；只滤「确定差」候选，不产结论 |
 | 底座 | `container_rules.py` | 容器失效判据唯一事实源：五层失效码、HTTP 细分码、容器字段层缺陷、多轮稳定性、准入与剔除判据、可修性映射 |
-| 底座 | `selftest.py` | 离线契约回归自检（无需手机端在线，48 项） |
+| 底座 | `selftest.py` | 离线契约回归自检（无需手机端在线，50 项） |
 | 阶段 0 | `collect_sources.py` | 书源收集：实时枚举或指定 JSON 文件，可按分组过滤 |
 | 阶段 0 | `source_classify.py` | 离线准入分类筛查：explore（默认，发现链路口径）或 search（搜索链路旧口径）两种画像 |
 | 阶段 0 | `web_consistency.py` | Web 全量一致性核验、实时源快照与 URL 边界报告 |
