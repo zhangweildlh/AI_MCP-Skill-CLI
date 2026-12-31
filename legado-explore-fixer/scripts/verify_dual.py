@@ -6,6 +6,13 @@
 ③ 内容层：抽样 debug_source 实测书籍总数>0（--content-check 必须保留）。
 只输出技术字段，不输出任何书名或正文。
 
+判定口径（纯函数 evaluate_verdict）：
+- 文件层任一字段差异 > 0 → FILE_FIELD_DIFF；
+- 通过源在目标容器分组存在缺失 → CONTAINER_MISSING；
+- 开启内容层时：样本为空 CONTENT_EMPTY；样本未达 books>0 记 CONTENT_FAIL；
+  拿不到书籍总数（书籍数缺失）单独记 CONTENT_UNJUDGED（同样不通过）；
+- 无以上任一原因才判 PASS。
+
 用法：
   python verify_dual.py --file "D:/x.json" \
       --detect _work/detect_result.json --retry _work/retry_focused.json \
@@ -20,6 +27,30 @@ from common import (dump_json, load_json, count_books, parse_kinds, kind_urls,
                     url_boundary_report, note)
 from mcp_client import MCP
 from web_client import WebClient, USER_STATE_FIELDS
+
+
+def evaluate_verdict(field_diff, missing, content_check, content_rows):
+    """纯函数：由三层事实求单一权威结论，返回 (verdict, reasons)。"""
+    reasons = []
+    if field_diff and any(v > 0 for v in field_diff.values()):
+        reasons.append("FILE_FIELD_DIFF")
+    if missing:
+        reasons.append("CONTAINER_MISSING")
+    if content_check:
+        if not content_rows:
+            reasons.append("CONTENT_EMPTY")
+        else:
+            if any(r.get("outcome") == "FAIL" for r in content_rows):
+                reasons.append("CONTENT_FAIL")
+            if any(r.get("outcome") == "UNJUDGED" for r in content_rows):
+                reasons.append("CONTENT_UNJUDGED")
+    return ("PASS" if not reasons else "FAIL"), reasons
+
+
+def content_outcome(book_count):
+    if book_count is None:
+        return "UNJUDGED"
+    return "PASS" if book_count > 0 else "FAIL"
 
 
 def main():
@@ -99,18 +130,21 @@ def main():
                 ku = cu[0][1] if cu else ""
             if not ku:
                 note("  SKIP", u, "NO_KIND_URL")
+                content.append({"url": u, "books": None, "outcome": "UNJUDGED"})
                 continue
             dr = m.call("debug_source", {"url": u, "key": "::" + ku,
                                          "timeoutSec": args.timeout}, retries=1)
             cnt = count_books(dr.get("text", ""))
-            row = {"url": u, "books": cnt}
+            row = {"url": u, "books": cnt, "outcome": content_outcome(cnt)}
             content.append(row)
-            note("  ", u, "books=", cnt)
-        ok = sum(1 for c in content if c.get("books") and c["books"] > 0)
-        note("CONTENT_SAMPLE_PASS:", ok, "/", len(content))
+            note("  ", u, "books=", cnt, "->", row["outcome"])
+        ok = sum(1 for c in content if c.get("outcome") == "PASS")
+        unjudged = sum(1 for c in content if c.get("outcome") == "UNJUDGED")
+        note("CONTENT_SAMPLE_PASS:", ok, "/", len(content), "UNJUDGED:", unjudged)
     else:
         ok = 0
 
+    verdict, reasons = evaluate_verdict(diff, missing, args.content_check, content)
     conclusion = {
         "file": {"total": len(local), "web_total": len(remote),
                  "missing_in_app": len(set(lm) - set(rm)), "field_diff": diff,
@@ -118,15 +152,16 @@ def main():
         "containers": {"total": total, "container_group": args.container_group,
                        "pass_total": len(pass_urls), "pass_covered": len(covered),
                        "pass_missing": missing},
-        "content": {"sample_pass": ok, "sample_total": len(content), "rows": content},
-        "verdict": (not any(diff.values()) and not missing and
-                    (not args.content_check or ok == len(content))),
+        "content": {"sample_pass": ok, "sample_total": len(content), "rows": content,
+                    "unjudged": sum(1 for c in content if c.get("outcome") == "UNJUDGED")},
+        "verdict": verdict == "PASS",
+        "verdict_reasons": reasons,
     }
-    note("FINAL_VERDICT:", "PASS" if conclusion["verdict"] else "FAIL")
+    note("FINAL_VERDICT:", verdict, ("| " + ",".join(reasons)) if reasons else "")
     if args.out:
         dump_json(conclusion, args.out)
         note("SAVED:", args.out)
-    if not conclusion["verdict"]:
+    if verdict != "PASS":
         raise SystemExit(4)
 
 

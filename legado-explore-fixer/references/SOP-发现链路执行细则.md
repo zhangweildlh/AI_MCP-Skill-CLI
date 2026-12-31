@@ -6,7 +6,10 @@
 
 | 场景 | 章节 |
 |---|---|
-| 每阶段的命令、产出与验证信号 | `## 2. 阶段 0 至 6` |
+| 手机端操作前的离线静态体检 | `### 2.0 阶段 0- 静态校验` |
+| 每阶段的命令、产出与验证信号 | `### 2.1` 至 `### 2.7` |
+| 数量守恒汇总报告 | `### 2.8 阶段 6- 报告` |
+| 一键编排与写操作开关 | `### 2.9 编排` |
 | 既有容器的复测、诊断与修复 | `## 3. 维护段` |
 | 长任务怎么跑、断点在哪 | `## 4. 长任务与断点续跑` |
 | 常见失败怎么处置 | `## 5. 常见失败处置` |
@@ -21,11 +24,24 @@
 | 手机端 | App 须在前台运行，否则前台服务可能被系统拒绝启动 |
 | 工作目录 | 脚本与产物同目录；中间产物写入 `_work/`，可随时清理后重跑 |
 | 离线自检 | `python selftest.py` 无需手机端在线即可锁定核心契约 |
+| 离线静态校验 | `python explore_lint.py --file "<权威书源.json>" --out _work/lint.json`，先于一切手机端实测 |
 | 备份 | 写回书源文件前先生成 `*.bak-<时间戳>` |
 
 参数查证方式：执行 `python <脚本名>.py --help`。
 
-## 2. 阶段 0 至 6
+## 2. 阶段 0- 至 6- 与编排
+
+### 2.0 阶段 0- 静态校验（离线）
+
+手机端实测前先离线体检发现链路，把格式缺陷、字段缺陷、JS 不可执行三类问题拦在实测之前。
+
+```bash
+python explore_lint.py --file "<权威书源.json>" --out _work/lint.json
+```
+
+校验面：分类入口三格式（JSON 数组 / 多行 `标题::URL` / 脚本）与解析漂移、分类项缺地址或重复或 `javascript:` 协议、`ruleExplore` 字段白名单（只认 10 个发现规则字段，其余字段引擎忽略）与值类型、`bookList` 必填与 `-` 前缀误用、`##` 段数（2/3/4 段）与空正则、连接符空分支、规则前缀、`{{ }}` 配平、Rhino 不支持语法（错误）、`java.*` 非白名单与浏览器 API 误用（告警）。
+
+验证信号：`LINT:` 给出源数、错误数、告警数；`ERROR_DIST` 与 `WARNING_DIST` 给出类型分布。错误清零后才进入阶段 1；告警记录进报告，不阻塞实测。
 
 ### 2.1 阶段 0 来源确认
 
@@ -38,6 +54,8 @@ python web_consistency.py --file "<权威书源.json>" --out _work/web_sources.j
 
 验证信号：来源计数输出，每源含名称、主键、启用开关、分类入口与发现规则；一致性核验不一致时退出码为 2 并给出差异清单。
 
+筛查口径：`source_classify.py` 默认 `--profile explore`（发现链路口径），仅以 `exploreUrl`/`ruleExplore` 判完整性，硬性缺陷为 `EXPLORE_DISABLED` / `EXPLORE_EMPTY` / `EXPLORE_FORMAT_FAIL` / `RULE_INVALID`；需要按全链路旧口径复核时显式传 `--profile search`。非 http(s) 主键单列 `PK_NON_HTTP`，不进删除集合。
+
 ### 2.2 阶段 1 全量检测
 
 对每源取分类入口，用真机调试的发现入口实测书籍总数。
@@ -47,9 +65,11 @@ python -u detect.py --in _work/sources.json --out _work/detect_result.json --tim
     --checkpoint-every 20 --max-seconds 3600
 ```
 
-检测器必须支持分类入口的三种格式：JSON 数组、多行 `标题::URL`、脚本动态生成；并做 URL 归一化（候选项取首个非空、页码占位符替换、相对路径转绝对、前导冒号去除）。
+检测器必须支持分类入口的三种格式：JSON 数组、多行 `标题::URL`、脚本动态生成；并做 URL 归一化（候选项取首个非空、页码占位符替换、相对路径转绝对、前导冒号去除）。长跑中断后加 `--resume` 可跳过 `--out` 中已完成的 URL 续跑。
 
-验证信号：输出状态分布与三种格式的识别计数；无入口计数应接近 0，明显偏高说明解析器有缺陷，须先修解析器再继续。
+判定归一：日志按 `classify_detect_log` 归为四个分桶——通过、失败、无可用入口、未判定。拿不到「书籍总数」一律记未判定（`NO_RESULT` / `TOOL_ERROR`），不得当成空列表或失败；只有拿到「书籍总数」且为 0 才算规则失效。
+
+验证信号：`SUMMARY` / `BUCKETS` / `REASONS` / `FORMATS` 四行分别给出状态与分桶、根因分布、分类入口格式识别计数；无入口计数应接近 0，明显偏高说明解析器有缺陷，须先修解析器再继续。
 
 ### 2.3 阶段 2 多入口复测
 
@@ -58,9 +78,11 @@ python -u retry_focused.py --in _work/detect_result.json --sources _work/sources
     --out _work/retry_focused.json --max-entries 4 --timeout 25 --checkpoint-every 10 --max-seconds 3600
 ```
 
-聚焦分流：网络重置、空下载链接、错误页、缺协议属站点侧不可修，直接跳过复测；无入口可测者不进入复测；复测命中站点拒绝即终止该源后续入口。
+聚焦分流：网络重置、空下载链接、错误页、缺协议与站点防护拦截（`WAF_BLOCK`）属站点侧不可修，直接跳过复测；无入口可测者不进入复测；复测命中限流（`RATE_LIMITED`）即终止该源后续入口。
 
-验证信号：输出入口重排通过数与仍失败数；前者进入写回清单，后者按投入产出比决定是否进入阶段 3。
+入口排序：候选入口按启发式重排后截断至 `--max-entries`——标题含分类、排行、全部、列表、最新、书库、完本者优先，URL 含 list、category、sort、rank、class、booklist、top 者优先，首页类入口靠后；排序稳定，不改变候选集合。
+
+验证信号：输出入口重排通过数与仍失败数，`RETRY_FOCUSED_REASONS` 给出复测根因分布；前者进入写回清单，后者按投入产出比决定是否进入阶段 3。
 
 ### 2.4 阶段 3 DOM 逆向与真机精修
 
@@ -71,11 +93,11 @@ python -u refine.py --in _work/candidates.json --sources _work/sources.json \
     --out _work/refine_result.json --timeout 35 --checkpoint-every 10 --max-seconds 3600
 ```
 
-探测脚本在 App 的 JS 环境抓分类页 HTML，统计类名频次、链接数量、href 路径模式与重复块级容器，自动派生候选发现规则；只输出结构，不摘录文本节点。精修脚本逐候选写入并实测，首个通过者采用，全部失败则回滚原规则。
+探测脚本在 App 的 JS 环境抓取分类页并做页面体检：识别 HTML / JSON / JSONP / 空响应与站点防护页，统计类名频次、链接数量、href 路径模式与重复块级容器，自动派生候选发现规则（HTML 结构候选与 `@json:` 候选双通道）；只输出结构与规则，不摘录任何书名或正文。精修脚本逐候选写入实时源并实测：候选去重，阈值 `--min-books`（默认 1 本）达标才采用，`--best-of N` 凑齐 N 个达标候选后择优；只处理指定源用 `--only-url`，只看候选池不写手机端用 `--dry-run`。全部失败时回滚原规则并读回核验复原，回滚失败或用户态出现差异时以非零退出码终止。
 
 允许人工补充候选：编辑 `candidates.json` 中对应源的附加候选字段后重跑精修；补充内容仍须结构驱动，不针对特定书源。
 
-失败根因速查：网络重置或连接错误属站点侧不可修；错误页、无链接、下载链接为空属需登录或论坛页；列表有数量但书名为空说明选择器抓错元素；提示缺协议说明规则内 URL 拼接缺协议。
+失败根因速查：网络重置或连接错误属站点侧不可修；错误页、无链接、下载链接为空属需登录或论坛页；列表有数量但书名为空说明选择器抓错元素；提示缺协议说明规则内 URL 拼接缺协议；命中人机验证、验证码或防护页记 `WAF_BLOCK`，不进入逆向与精修。
 
 ### 2.5 阶段 4 写回权威文件
 
@@ -84,9 +106,11 @@ python apply_to_file.py --file "<权威书源.json>" --retry _work/retry_focused
     --refine _work/refine_result.json --backup --out "<权威书源.json>"
 ```
 
-只改技术字段：分类入口顺序、发现规则、确有需要的 URL 边界；不动分组、启用开关、排序与权重等用户态字段；主键是容器引用依据，带锚点或缺协议不影响发现实测时不擅自改主键，只记录结论。
+只改技术字段：分类入口顺序、发现规则、确有需要的 URL 边界；不动分组、启用开关、排序与权重等用户态字段；主键是容器引用依据，带锚点或缺协议不影响发现实测时不擅自改主键，只记录结论。发现规则落盘前过白名单清洗（`sanitize_rule`），只保留 10 个发现规则字段；分类入口重排只在可安全改写 `exploreUrl` 时进行，脚本型入口保持不动并记入台账。
 
-验证信号：输出变更条数；文件完整性四项核验通过（源数、发现开关为假的数量、分组分布、URL 含空格数）。
+写盘契约：先写临时文件再原子替换，写后回读核验与内存结果一致；`--dry-run` 只出变更台账不落盘；`--ledger` 落结构化变更台账（含类型、源、书籍数、丢弃字段、入口变更与跳过原因）。
+
+验证信号：输出变更条数；`RELOAD_MATCH` 为真；文件完整性核验通过（源数、发现开关为假的数量、URL 含空格数、非 http(s) 主键数、重复主键数）与写前一致或差异可解释。
 
 ### 2.6 阶段 5 同步与容器维护
 
@@ -106,6 +130,8 @@ python -u append_verified.py --detect _work/detect_result.json --retry _work/ret
 
 容器追加要点：目标分组名必须显式传入，否则分组丢失；单批不超过 50；严格模式下无效源整批零写入并二分拆批定位；列表被截断时禁止清空重建，追加是唯一安全路径。
 
+编排等价：上述命令在 `explore_pipeline.py` 中对应 `sync` / `connectivity` / `coverage` / `append` 步骤，默认仍只出预览，须 `--apply-sync` / `--apply-append` 才写手机端。
+
 ### 2.7 阶段 6 三层终检
 
 ```bash
@@ -116,7 +142,37 @@ python -u verify_dual.py --file "<权威书源.json>" --detect _work/detect_resu
 
 内容层抽检参数不可省略，否则只做文件与容器结构核验。书源分组与容器分组是两个不同维度，多分组场景分别传参。容器计数一律取列表首行总数，不解析被截断的 JSON。
 
+三层判定为合取：文件层（字段一致）、容器层（目标分组存在且源在册）、内容层（抽检样本有书）。底层样本拿不到书籍总数时记「未判定」，既不记失败也不记通过，原因写入 `verdict_reasons` 并随 `FINAL_VERDICT` 一并输出；不通过时退出码为 4。
+
 交付形态：输出单一权威结论（通过率、修复数、站点侧不可修清单），不并列多版本。
+
+### 2.8 阶段 6- 报告（数量守恒）
+
+```bash
+python explore_report.py --sources _work/sources.json --detect _work/detect_result.json \
+    --retry _work/retry_focused.json --refine _work/refine_result.json \
+    --append _work/append_result.json --verify _work/verify_dual_result.json \
+    --diagnosis _work/container_diagnosis.json --out _work/report.json --md _work/report.md
+```
+
+报告汇总数量守恒式、检测分桶与根因、复测通过数、精修与回滚、容器追加准入、三层终检与容器诊断，并给出证据链完整率；`--md` 产出 8 节交付稿。
+
+验证信号：`CONSERVATION` 的 `balanced` 为真，即 书源总数 = 通过 + 规则失效 + 无可用入口 + 未判定 + 未检测；不守恒说明上游中间产物不是同一批源或有缺失，先补齐再交付，不得手工凑数。
+
+### 2.9 编排（一键串行，fail-fast）
+
+```bash
+# 先看 14 步计划，不触发任何手机端写操作
+python explore_pipeline.py --file "<权威书源.json>" --group "<目标容器分组名>" --run-dir _work --dry-run
+# 只跑前段：采集 → 校验 → 检测 → 复测 → 探测 → 精修 → 写回文件
+python explore_pipeline.py --file "<权威书源.json>" --group "<目标容器分组名>" \
+    --run-dir _work --steps collect,lint,consistency,detect,retry,probe,refine,apply
+# 确认预览后再放开写开关
+python explore_pipeline.py --file "<权威书源.json>" --group "<目标容器分组名>" \
+    --run-dir _work --apply-sync --apply-append
+```
+
+步骤固定顺序：collect → lint → consistency → detect → retry → probe → refine → apply → sync → connectivity → coverage → append → verify → report。每步直接调用本技能既有权威脚本，不改脚本内部逻辑；计划落 `plan.json` 可复核。写开关：`apply` 写本地文件（带备份），`sync` 与 `append` 默认预览、须 `--apply-sync` / `--apply-append` 才写手机端。非零退出即停并报 `PIPELINE_STOP: <step> exit=<code>`，已完成产物保留，可用 `--steps` 从该步骤继续。
 
 ## 3. 维护段
 
@@ -129,6 +185,8 @@ python -u prune_dead_containers.py --file "<权威书源.json>" --detect _work/d
 ```
 
 保护集优先；非 http(s) 主键排除在查询范围外；执行后核对容器总数增量与预期一致，并重跑阶段 6 终检确认通过源覆盖率不下降。
+
+破坏性门：不加 `--dry-run` 时脚本只落预览并报 `NEEDS_ALLOW_DESTRUCTIVE`，必须同时显式给 `--apply --allow-destructive` 才真正删除；`--dry-run` 与 `--apply` 互斥。未提供 `--web-sources` 时书源状态视为未知，不下 `SOURCE_NOT_FOUND` 判据。
 
 ### 3.2 容器失效分层诊断与修复闭环
 
@@ -143,6 +201,8 @@ python -u repair_containers.py --diagnosis _work/container_diagnosis.json \
 ```
 
 诊断只读；修复默认预览，写操作须显式开启，剔除与重建类动作另须破坏性开关；修复后重跑阶段 6 终检。
+
+书源状态三态：Web 实时快照未提供或取不到某源时记「未知」（`SOURCE_STATE_UNKNOWN`），不得当作源不存在；已知存在才逐项查字段，已知缺失才报 `SOURCE_NOT_FOUND`。容器 `groupName` 为空归 `CONTAINER_NO_GROUP`（L0，可修类为容器元数据更新）。
 
 ### 3.3 外部实时态偏移对齐
 
@@ -169,4 +229,8 @@ python -u align_file_from_web.py --file "<权威书源.json>" --dry-run --out _w
 | 容器追加整批零写入 | 批量中存在无效源 | 逐源预检剔除库中不存在的源后重提 |
 | 容器计数与可见条目不一致 | 列表响应被截断 | 禁止清空，改追加或按主键分片处理 |
 | 写回后用户态被改 | 未以实时源为基底 | 立即回滚并按保态流程重写 |
+| 检测结果出现「未判定」 | 工具未返回「书籍总数」 | 不当失败也不当通过；补跑或用 `--resume` 续跑该源后再归类 |
+| 检测命中站点防护 | 站点要求人机验证或验证码 | 记 `WAF_BLOCK` 不可修，跳过复测与逆向，转人工保留 |
+| 剔除预览出现大量「源不存在」 | 未提供实时书源快照 | 补 `--web-sources` 重跑诊断；未知态不下缺失判据 |
+| 报告 `balanced` 为假 | 中间产物不同批或有缺失 | 用同一批产物重跑报告；禁止手工凑数交付 |
 | 手机端服务不可达 | App 未开启服务或不在同一局域网 | 确认 App 前台、服务开关、局域网地址与端口后重跑 |

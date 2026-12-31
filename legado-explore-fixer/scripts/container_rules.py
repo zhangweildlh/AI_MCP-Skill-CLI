@@ -29,6 +29,7 @@ FAILURE_TAXONOMY = {
     "CONTAINER_DISABLED":        ("L0", "REPAIRABLE", "UPDATE_CONTAINER_META"),
     "CONTAINER_NO_KIND":         ("L0", "REPAIRABLE", "REBUILD_DYNAMIC"),
     "CONTAINER_NO_TITLE":        ("L0", "REPAIRABLE", "UPDATE_CONTAINER_META"),
+    "CONTAINER_NO_GROUP":        ("L0", "REPAIRABLE", "UPDATE_CONTAINER_META"),
     "CONTAINER_SOURCE_MISMATCH": ("L0", "REPAIRABLE", "REBUILD_DYNAMIC"),
     "CONTAINER_KIND_INVALID":    ("L0", "REPAIRABLE", "REBUILD_DYNAMIC"),
     "SOURCE_NOT_FOUND":          ("L1", "NOT_REPAIRABLE", "PRUNE"),
@@ -134,8 +135,18 @@ def classify_container_fields(container, expected_url=None, source_state=None):
     if expected_url and cu and cu != expected_url:
         bad.append(("CONTAINER_SOURCE_MISMATCH", "容器 sourceUrl=%s" % cu))
     s = source_state or {}
-    if s.get("missing"):
+    # 书源侧证据三态：missing=True 确认缺失；missing=None 未知（未提供实时快照，不下判据）；
+    # 其余（含缺省键且字典非空）视为已确认存在并逐项检查字段。
+    if not s:
+        missing_flag = None
+    elif "missing" in s:
+        missing_flag = s.get("missing")
+    else:
+        missing_flag = False
+    if missing_flag is True:
         bad.append(("SOURCE_NOT_FOUND", "App 内无该书源"))
+    elif missing_flag is None:
+        pass
     else:
         if s.get("enabled") is False:
             bad.append(("SOURCE_DISABLED", "书源已禁用"))
@@ -284,7 +295,7 @@ def diagnose_container(url, container, detect, retry, conn, check=None,
     verified = d_status == "PASS" or r_status == "PASS_BY_REORDER"
     codes = []
     if container_group and not str(container.get("groupName") or "").strip():
-        codes.append("CONTAINER_NO_TITLE")
+        codes.append("CONTAINER_NO_GROUP")
     codes.extend(code for code, _ in classify_container_fields(container, url, source_state))
     codes = list(dict.fromkeys(codes))
 
