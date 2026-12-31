@@ -92,6 +92,12 @@ async function selectPort() {
       if (!tmp.reused && tmp.skipped > 0) {
         console.log('      (注意：' + tmp.skipped + ' 个文件因被占用/锁被跳过：' + tmp.skippedFiles.slice(0, 5).join('、') + ')');
       }
+      // 2026-12-31 修复（登录态不继承）：复用旧临时 profile 时，若源头关键登录态文件已更新，
+      // 已做增量刷新；此处显式告知刷新结果（含被占用未刷新数）。
+      if (tmp.reused && (tmp.staleRefreshed > 0 || tmp.staleFailed > 0)) {
+        console.log('      (登录态快照已按源头刷新：' + tmp.staleRefreshed + ' 个关键文件'
+          + (tmp.staleFailed > 0 ? '；' + tmp.staleFailed + ' 个文件被占用，未能刷新（沿用旧副本）' : '') + ')');
+      }
       // 登录态完整性判定：关键登录态文件（站点 Cookie / 凭据 / 本地存储）缺失 → 显式告知，
       // 否则用户会误以为「已继承登录态」却发现站点仍需重新登录（实测：浏览器运行中时
       // Default/Network/Cookies 被独占锁定 → 站点 Cookie 无法拷贝）。
