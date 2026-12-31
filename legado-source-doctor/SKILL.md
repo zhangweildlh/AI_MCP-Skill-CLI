@@ -2,7 +2,7 @@
 name: legado-source-doctor
 description: 阅读（Legado）书源批量体检与自动精修的端到端执行技能：基于 Web/MCP 双服务协同，对书源集合文件或手机端实时书源执行「预筛 + 五链路实测（搜索/详情/目录/正文/JS-规则-正则）+ 规则自动精修 + 真机复验 + 回写与失效源处置」自闭环，并产出数量守恒与证据链报告。关键词：书源体检、书源校验、书源精修、书源修复、验源、修源、失效书源、五链路、check_source、debug_source、书源回写、书源清理。当用户说「批量校验书源」「修一下失效书源」「验源/修源」时触发，或提交书源 JSON、书源目录要求体检时触发。适用于 Legado 书源批量治理与自动修复场景。不适用于单站从零编写新书源、订阅源或朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.3.4"
+  version: "1.4.1"
 ---
 
 # Legado 书源批量体检与自动精修（legado-source-doctor）
@@ -56,18 +56,21 @@ metadata:
 | 归因 | 处置 |
 |---|---|
 | 规则/JS/正则缺陷（可确定性修补） | 自动精修 → 真机复验通过后回写覆盖 |
-| 站点 API 错误码、改版、反爬、登录墙、死链 | 不可自动修：精修失败后按授权从手机端删除或列入人工清单 |
-| 瞬时波动（超时、网络抖动） | 记为未判定，退避重试后再定性 |
+| 访问控制/挑战页/限流/登录墙（`blocked=true`） | 立即停手：不生成候选、不探测入口变体、不绕过，只归档证据 |
+| 站点 API 错误码、改版、死链 | 不可自动修：精修失败后按授权从手机端删除或列入人工清单 |
+| 瞬时波动（超时、网络抖动、单次连通失败、别名 URL） | 不离线判死：交真机四链路裁决；批次超时或未返回记为 UNJUDGED |
+
+故障域分层归因（`fault_domain`）：`network` / `site` / `auth` / `limit` / `engine` / `rule` / `channel` / `unknown`，由 `doctor_diagnose.fault_domain()` 唯一实现并写入诊断与报告。
 
 ## 4. 六步闭环
 
 | 步 | 脚本 | 输入 | 输出 |
 |---|---|---|---|
 | 0 预检 | `doctor_probe.py` | 配置文件或环境变量 | 双服务可达性结论与排查提示 |
-| 1 预筛 | `doctor_prefilter.py` | 书源 JSON 或 `--from-web` | `prefilter.json`（DEAD_SITE / STRUCT_INVALID / NEED_CHECK / SKIPPED_PRIVATE + 每源 waf_suspected、charset_hint） |
-| 2 静态规则链 | `doctor_lint.py` | 书源 JSON | `lint.json`（error / warning 明细 + 可修规则标记） |
+| 1 预筛 | `doctor_prefilter.py` | 书源 JSON 或 `--from-web` | `prefilter.json`（DEAD_SITE / STRUCT_INVALID / NEED_CHECK / SKIPPED_PRIVATE + 每源 probe_bucket、waf_suspected、charset_hint） |
+| 2 静态规则链 | `doctor_lint.py` | 书源 JSON | `lint.json`（error / warning 明细 + 可修规则标记 + URL 字段 XPath 检查） |
 | 3 真机五链路 | `doctor_check.py` | `prefilter.json` + `lint.json` | `check_result.json`（五链路状态 + VALID / INVALID / UNJUDGED / SKIPPED 判定） |
-| 4 逐源诊断 | `doctor_diagnose.py` | `check_result.json` | `diagnose.json`（失败阶段、错误类别、亚型、可重试标记、出错源码行） |
+| 4 逐源诊断 | `doctor_diagnose.py` | `check_result.json` | `diagnose.json`（失败阶段、错误类别、亚型、故障域、阻断停手标记、出错源码行） |
 | 5 自动精修 | `doctor_fix.py` | `diagnose.json` + 基线源 | `fix_result.json`（精修成功集合 + 每次尝试记录 + 失败分类） |
 | 6 回写与报告 | `doctor_writeback.py`、`doctor_report.py` | `fix_result.json` + `check_result.json`（+ 批检前基线快照） | `writeback.json`、`report.json`、`report.md` |
 
@@ -86,33 +89,33 @@ metadata:
 
 | 脚本 | 作用 | 关键参数 |
 |---|---|---|
-| `doctor_common.py` | 配置加载、MCP/Web 客户端、服务预检、保态写回、失效口径判定、WAF/字符集嗅探 | 库模块 |
+| `doctor_common.py` | 配置加载、MCP/Web 客户端、服务预检、保态写回、失效口径判定、证据分层与发现入口解析 | 库模块 |
 | `doctor_probe.py` | 双服务可达性预检（第 0 步） | `--config` |
-| `doctor_lint.py` | 第五链路静态校验（字段白名单、类型约束、replaceRegex 结构、Rhino 边界、浏览器 API、java.* 白名单） | `--in --out [--blocking-only]` |
-| `doctor_prefilter.py` | 归一化 + 静态校验 + host 级连通性预筛 + WAF/编码提示 | `--in \| --from-web --out --lint-out` |
+| `doctor_lint.py` | 第五链路静态校验（字段白名单、类型约束、URL 字段 XPath、replaceRegex 结构、Rhino 边界、浏览器 API、java.* 白名单） | `--in --out [--blocking-only]` |
+| `doctor_prefilter.py` | 归一化 + 静态校验 + host 级连通性预筛 + 单次失败不判死 | `--in \| --from-web --out --lint-out` |
 | `doctor_check.py` | 真机五链路批量校验 + UNJUDGED 判定 | `--in --out --lint-in [--batch-size --check-timeout --resume]` |
-| `doctor_diagnose.py` | 逐源真机诊断（阶段/错误码/亚型/可重试/源码行） | `--in --out [--limit --resume]` |
-| `doctor_fix.py` | 规则自动精修引擎（R1/R2/R3/S1/E1，多变体候选 + 严格复验门） | `--in --sources \| --from-web --out [--fix-explore --only-rules --select --limit --dry-run --resume --max-rounds]` |
+| `doctor_diagnose.py` | 逐源真机诊断（阶段/错误码/亚型/故障域/阻断标记/源码行） | `--in --out [--limit --resume]` |
+| `doctor_fix.py` | 规则自动精修引擎（R1/R2/R3/S1/E1，阻断停手 + 严格复验门） | `--in --sources \| --from-web --out [--fix-explore --only-rules --select --limit --dry-run --resume --max-rounds]` |
 | `doctor_writeback.py` | 回写覆盖 + 基线保态恢复 + 失效源处置 + 终检 | `--fix --check --out [--baseline --delete-failed --apply --delete-allowlist --save-patched]` |
-| `doctor_report.py` | 数量守恒与证据链报告（含诊断分布、未修分布、证据完整率） | `--prefilter --check [--diagnose --fix] --out [--md]` |
+| `doctor_report.py` | 数量守恒与证据链报告（含故障域分布、阻断计数、证据完整率） | `--prefilter --check [--diagnose --fix] --out [--md]` |
 | `doctor_pipeline.py` | 一键编排七步（纯编排，不复制业务逻辑） | `--run-dir (--sources\|--from-web) [--steps all\|… --dry-run --baseline --delete-failed --apply …]` |
-| `selftest.py` | 正式回归自检（37 项纯函数用例、不触网） | `[--json]` |
+| `selftest.py` | 正式回归自检（53 项纯函数用例、不触网） | `[--json]` |
 
 配置优先级：**命令行参数 > 环境变量 > 配置文件 > 默认值**。环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`、`LEGADO_MCP_CONFIG`、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`、`LEGADO_KEYWORD`、`LEGADO_CONFIG`。
 
-可写补丁规则（R1 未判空下标 / R2 JSON 尾逗号 / R3 正则误用 / S1 搜索入口变体 / E1 发现骨架）与不可自动修清单见 `references/判定矩阵与失效口径.md`；吸收来源与实现映射见 `references/方法论与生态参考.md`。
+可写补丁规则（R1 未判空下标 / R2 JSON 尾逗号 / R3 正则误用 / S1 搜索入口变体 / E1 发现规则复用）与不可自动修清单见 `references/判定矩阵与失效口径.md`；吸收来源与实现映射见 `references/方法论与生态参考.md`。
 
 ## 6. 前置条件
 
 1. 手机端阅读 App 已开启 Web 服务与 MCP 服务，二者端点可达。
 2. MCP 端点需 Bearer Token；可由 App 设置查看，或使用桥接配置文件（`--mcp-config` / `LEGADO_MCP_CONFIG`，JSON 内 `mcpServers.legado.url` 与 `headers.Authorization` 会被自动读取）。
 3. Web 端点可显式给出（`--web-url`），未给出时按 MCP 主机 + `web_port` 推导。
-4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 46/46 PASS`；不通过时不得进入批量执行。
+4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 58/58 PASS`；不通过时不得进入批量执行。
 5. 批检前用 Web `/getBookSources` 导出一份全量快照作为 `--baseline`；`check_source` 会给失效源写分组标记与响应耗时，回写阶段用它整库恢复用户态并做终检对照。
 
 ## 7. 红线与人工确认点
 
-1. **不绕过访问控制**：验证码、登录限制、付费墙、会员权限、DRM、Cloudflare 与浏览器标识校验一律不绕过；命中即归为不可自动修。
+1. **不绕过访问控制**：验证码、登录限制、付费墙、会员权限、DRM、Cloudflare 与浏览器标识校验一律不绕过；命中 `blocked` 立即停手，不生成补丁、不探测入口变体、只归档证据。
 2. **不处理正文内容**：本技能只处理书源规则与校验元数据，不抓取、不缓存、不分发小说正文。
 3. **不泄露凭据**：Token、Cookie 只从配置或环境变量读取，不打印、不落盘、不写入报告。
 4. **删除手机端书源属不可逆动作**：必须先跑 `--dry-run` 产出清单并经人工确认，再加 `--apply` 执行。

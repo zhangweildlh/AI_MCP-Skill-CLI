@@ -6,12 +6,14 @@
   --from-web                经 Web 服务实时批量获取手机端全部书源
 
 输出 prefilter.json：
-  DEAD_SITE        网络不可达（404/410 或连接失败）→ 失效，站点侧不可修
+  DEAD_SITE        明确 404/410 → 失效，站点侧不可修
   STRUCT_INVALID   规则/JS/正则静态校验存在 error → 失效，可自动精修
-  NEED_CHECK       结构与连通性正常 → 进入真机五链路校验
+  NEED_CHECK       可进入真机五链路校验（含单次连通失败与访问控制/挑战页，均不离线判死）
   SKIPPED_PRIVATE  私网/回环/元数据地址，按合规红线不抓取
-另附每条源的 waf_suspected（命中挑战页标记）与 charset_hint（GBK 等编码提示），
-它们不改变分类，供精修 S1 与人工诊断参考。连通性按 host 去重探测，避免同域重复请求。
+另附每条源的 probe_bucket（compliance/alias/blocked/dead/transient/ok）、waf_suspected
+（命中挑战页标记）与 charset_hint（GBK 等编码提示），供诊断与报告分层归因。
+连通性按 host 去重探测，避免同域重复请求；单次探测失败与限流页不得直接判死站，
+须交由真机四链路裁决，命中访问控制后立即停手、不盲改选择器。
 
 用法：
   python doctor_prefilter.py --in sources.json --out prefilter.json --lint-out lint.json
@@ -25,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor_common import (LegadoWeb, dump_json, ensure_services, load_config, load_json,  # noqa: E402
-                           note, probe_url_ex)
+                           note, probe_bucket, probe_url_ex)
 from doctor_lint import lint_source  # noqa: E402
 
 
@@ -40,15 +42,22 @@ def host_key(url):
 
 
 def classify(item, probe):
-    """把连通性探测结果折算成预筛分类（纯函数）。"""
+    """把连通性探测结果折算成预筛分类（纯函数；单次失败不判死站）。"""
     st = probe or {}
-    code = st.get("code")
-    if st.get("status") == "SKIPPED_PRIVATE_ADDRESS":
+    bucket = probe_bucket(st)
+    if bucket == "compliance":
         return "SKIPPED_PRIVATE", "私网/回环/链路本地/云元数据地址，按合规红线不发起抓取"
-    if code in (404, 410) or code is None:
-        return "DEAD_SITE", st.get("status", "CONN_FAIL")
+    if bucket == "alias":
+        return "NEED_CHECK", "别名/标签型 bookSourceUrl，非主机地址，交真机裁决"
+    if bucket == "blocked":
+        return "NEED_CHECK", "访问控制/挑战页（%s），单次探测不作死站判定，命中即停手" % (
+            st.get("waf_marker") or st.get("status", ""))
+    if bucket == "dead":
+        return "DEAD_SITE", st.get("status", "HTTP_404")
     if item.get("lint_errors"):
         return "STRUCT_INVALID", "静态校验错误 %d 项" % len(item["lint_errors"])
+    if bucket == "transient":
+        return "NEED_CHECK", "单次连通失败（%s），证据不足，交真机四链路裁决" % st.get("status", "CONN_FAIL")
     return "NEED_CHECK", ""
 
 
@@ -123,6 +132,7 @@ def main():
         h = host_key(x["url"])
         res = host_res.get(h, {})
         x["host"] = h
+        x["probe_bucket"] = probe_bucket(res)
         x["waf_suspected"] = bool(res.get("waf_marker"))
         x["waf_marker"] = res.get("waf_marker") or ""
         x["charset_hint"] = res.get("charset_hint") or ""
