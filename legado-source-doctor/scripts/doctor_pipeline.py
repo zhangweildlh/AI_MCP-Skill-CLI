@@ -4,6 +4,7 @@
 设计：
 - 纯编排，不复制任何业务逻辑；每步仍调用对应 doctor_*.py，产物落同一 run 目录；
 - build_plan() 为纯函数，可被 selftest.py 回归（不执行任何子进程）；
+- 参数按各脚本 argparse 真实支持的开关逐项透传，不广播未知参数；
 - 任一步非零退出即停止并回显该步命令（默认 fail-fast）。
 
 用法：
@@ -22,49 +23,57 @@ ALL_STEPS = ("probe", "prefilter", "check", "diagnose", "fix", "writeback", "rep
 
 
 def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
-    """返回 [{"step","script","args","out"}] 的执行计划（纯函数，不触盘不触网）。"""
+    """返回 [{"step","script","args","out"}] 的执行计划（纯函数，不触盘不触网）。
+
+    参数透传边界（与各脚本 argparse 对齐）：
+      probe:     --config --mcp-url --mcp-token --web-url
+      prefilter: --config --web-url
+      check:     --config --mcp-url --mcp-token --keyword --batch-size
+      diagnose:  --config --mcp-url --mcp-token --keyword --limit
+      fix:       --config --mcp-url --mcp-token --web-url --keyword --max-rounds ...
+      writeback: --config --web-url --baseline --delete-failed --apply
+      report:    （无外部参数）
+    """
     o = dict(opts or {})
     rd = os.path.abspath(run_dir)
-    p = lambda name: os.path.join(rd, name)  # noqa: E731
+
+    def p(name):
+        return os.path.join(rd, name)
+
+    def pick(mapping):
+        out = []
+        for key, flag in mapping:
+            v = o.get(key)
+            if v not in (None, "", False):
+                out += [flag, str(v)]
+        return out
+
+    cfg = pick([("config", "--config")])
+    mcp = pick([("mcp_url", "--mcp-url"), ("mcp_token", "--mcp-token")])
+    web = pick([("web_url", "--web-url")])
+    kw = pick([("keyword", "--keyword")])
     plan = []
-
-    common = []
-    if o.get("config"):
-        common += ["--config", o["config"]]
-    if o.get("keyword"):
-        common += ["--keyword", o["keyword"]]
-    if o.get("mcp_url"):
-        common += ["--mcp-url", o["mcp_url"]]
-    if o.get("mcp_token"):
-        common += ["--mcp-token", o["mcp_token"]]
-    if o.get("web_url"):
-        common += ["--web-url", o["web_url"]]
-
     for st in steps:
         if st == "probe":
-            args = ["--config", o["config"]] if o.get("config") else []
-            for k, flag in (("mcp_url", "--mcp-url"), ("mcp_token", "--mcp-token"), ("web_url", "--web-url")):
-                if o.get(k):
-                    args += [flag, o[k]]
-            plan.append({"step": st, "script": "doctor_probe.py", "args": args, "out": ""})
+            args, out = cfg + mcp + web, ""
         elif st == "prefilter":
             args = (["--from-web"] if from_web and not sources else ["--in", sources]) \
-                + ["--out", p("prefilter.json"), "--lint-out", p("lint.json")] + common
-            plan.append({"step": st, "script": "doctor_prefilter.py", "args": args, "out": p("prefilter.json")})
+                + ["--out", p("prefilter.json"), "--lint-out", p("lint.json")] + cfg + web
+            out = p("prefilter.json")
         elif st == "check":
             args = ["--in", p("prefilter.json"), "--lint-in", p("lint.json"),
-                    "--out", p("check_result.json")] + common
+                    "--out", p("check_result.json")] + cfg + mcp + kw
             if o.get("batch_size"):
                 args += ["--batch-size", str(o["batch_size"])]
-            plan.append({"step": st, "script": "doctor_check.py", "args": args, "out": p("check_result.json")})
+            out = p("check_result.json")
         elif st == "diagnose":
-            args = ["--in", p("check_result.json"), "--out", p("diagnose.json")] + common
+            args = ["--in", p("check_result.json"), "--out", p("diagnose.json")] + cfg + mcp + kw
             if o.get("diagnose_limit"):
                 args += ["--limit", str(o["diagnose_limit"])]
-            plan.append({"step": st, "script": "doctor_diagnose.py", "args": args, "out": p("diagnose.json")})
+            out = p("diagnose.json")
         elif st == "fix":
             src_args = ["--from-web"] if from_web else ["--sources", sources]
-            args = ["--in", p("diagnose.json")] + src_args + ["--out", p("fix_result.json")] + common
+            args = ["--in", p("diagnose.json")] + src_args + ["--out", p("fix_result.json")] + cfg + mcp + web + kw
             if o.get("max_rounds"):
                 args += ["--max-rounds", str(o["max_rounds"])]
             if o.get("fix_explore"):
@@ -73,24 +82,25 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
                 args += ["--only-rules", o["only_rules"]]
             if o.get("fix_dry_run"):
                 args += ["--dry-run"]
-            plan.append({"step": st, "script": "doctor_fix.py", "args": args, "out": p("fix_result.json")})
+            out = p("fix_result.json")
         elif st == "writeback":
             args = ["--fix", p("fix_result.json"), "--check", p("check_result.json"),
-                    "--out", p("writeback.json")] + common
+                    "--out", p("writeback.json")] + cfg + web
             if o.get("baseline"):
                 args += ["--baseline", o["baseline"]]
             if o.get("delete_failed"):
                 args += ["--delete-failed"]
                 if o.get("apply"):
                     args += ["--apply"]
-            plan.append({"step": st, "script": "doctor_writeback.py", "args": args, "out": p("writeback.json")})
+            out = p("writeback.json")
         elif st == "report":
             args = ["--prefilter", p("prefilter.json"), "--check", p("check_result.json"),
                     "--diagnose", p("diagnose.json"), "--fix", p("fix_result.json"),
                     "--out", p("report.json"), "--md", p("report.md")]
-            plan.append({"step": st, "script": "doctor_report.py", "args": args, "out": p("report.json")})
+            out = p("report.json")
         else:
             raise ValueError("未知步骤: %s" % st)
+        plan.append({"step": st, "script": "doctor_%s.py" % st, "args": args, "out": out})
     return plan
 
 
