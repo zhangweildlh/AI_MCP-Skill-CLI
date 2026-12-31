@@ -168,7 +168,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 - **端口由 Agent 编排回传（务必显式注入，勿依赖缺省）**：调试浏览器端口探查与拉起经 Agent 编排调用 `chrome-devtools`（其 `start.cjs` 扫描 9222~9240 并回传真实端口，经 MCP 连接器拉起 360Chrome）。本技能仅按编排回传的 `SOGOU_CDP_PORT` 连接。**关键事实**：`9222` 是 WorkBuddy 自身 Electron 的调试端口（非本地调试浏览器），`resolve_midlink.js` 会主动拒绝 9222；真正的调试浏览器（360Chrome）通常落在 `9223` 或 9222~9240 区间内的其他高位端口。因此**必须显式 `export SOGOU_CDP_PORT=<编排回传的真实端口>`（例如 9223），切勿依赖缺省 9222**（否则会命中 WorkBuddy Electron 被拒绝，导致 Cookie / 直链解析全部失败）。`scripts/resolve_midlink.js --check` 仅做端口探活（探活对象须为编排回传的真实端口），**不得只读 `local-config.json` 的 `debugPort` 配置值即判定就绪**（配置值与实际监听可能不一致）。
 - 未就绪时记为告警 `browser_unavailable`，A 主检索路径可无 Cookie 降级但在四栏清单标注「第 3 级有头浏览器不可用」，且**禁止进入第 3 级正文抽取**（相关篇目停留 `pending_fetch` 待下一轮续跑）；具体拉起步骤见 `chrome-devtools` 技能 `SKILL.md`，由 Agent 编排执行。
 - Cookie 提取后置 `-c` 传给 `search_wechat.js`；两段式取法与 ANTI_SPIDER 即停试策略见「检索执行规则」。
-- **E3（Cookie 完整性预检，建议在每轮检索前执行）**：`get_sogou_cookie.js` 取到的 Cookie 必须同时含 `SNUID`、`SUV`（搜狗会话级访客标识）与 `SUID`（或其在 `.sogou.com` 域的别名 `cuid`）；**三者任一缺失即属残缺 Cookie，检索必然命中反爬（ANTI_SPIDER）**。请在提取后将 Cookie 暂存为文件，并先跑 `node scripts/check-deps.js --cookie-file <cookie文件>` 确认 `cookie.ok=true`（判据与 `search_wechat.js` / `get_sogou_cookie.js` 完全一致：`SNUID + (SUID|cuid) + SUV`）；若 `ok=false` 须回到 `chrome-devtools` 让调试浏览器**先完整加载 `www.sogou.com` 主域、再访问微信搜索页**后重新提取，切勿带残缺 Cookie 直接检索。该预检为附加式、非阻断，仅用于早于运行期暴露问题。**注意**：`cookie.ok=true` 仅证明键名齐全，不证明服务端会话仍有效；携完整三键 Cookie 仍命中 `ANTI_SPIDER` 时，须以浏览器直访 `weixin.sogou.com/weixin` 结果页的渲染结果交叉印证，二者同时失败方可判出口 IP / 会话维封锁并停止硬试（见「断点续跑与续跑守护」）。
+- **E3（Cookie 完整性预检，建议在每轮检索前执行）**：`get_sogou_cookie.js` 取到的 Cookie 必须同时含 `SNUID`、`SUV`（搜狗会话级访客标识）与 `SUID`（或其在 `.sogou.com` 域的别名 `cuid`）；**三者任一缺失即属残缺 Cookie，检索必然命中反爬（ANTI_SPIDER）**。请在提取后将 Cookie 暂存为文件，并先跑 `node scripts/check-deps.js --cookie-file <cookie文件>` 确认 `cookie.ok=true`（判据与 `search_wechat.js` / `get_sogou_cookie.js` 完全一致：`SNUID + (SUID|cuid) + SUV`）；若 `ok=false` 须回到 `chrome-devtools` 让调试浏览器**先完整加载 `www.sogou.com` 主域、再访问微信搜索页**后重新提取，切勿带残缺 Cookie 直接检索。该预检为附加式、非阻断，仅用于早于运行期暴露问题。**注意**：`cookie.ok=true` 仅证明键名齐全，不证明服务端会话仍有效；携完整三键 Cookie 仍命中 `ANTI_SPIDER` 时，须交叉验证：**先看新入口** `www.sogou.com/iweixin?tab=weixin_vertical&query=<词>`（HTTP 200 且页面含 `<article class="result-card">` 即说明未被封锁，应改走新入口）；**严禁**再以 `weixin.sogou.com/weixin` 页面空白作为「出口 IP 封锁」判据——该旧入口已 302 下线、恒为空文档（2026-12-31 实测），曾致两轮 `antispider_partial` 假报。仅当新入口亦无结果（或非 200）时，方可判出口 IP / 会话维封锁并停止硬试（见「断点续跑与续跑守护」）。
 - **E2（调试浏览器跨轮次死亡，韧性提示）**：调试浏览器进程可能因资源回收 / 崩溃在轮次间死亡；`check-deps.js` 的 `cdpReachable` 会实时探活捕获「端口不可达」。建议**每轮检索前重跑 `node scripts/check-deps.js`** 先确认 `cdpReachable=true`，不可达则先经 Agent 编排调用 `chrome-devtools` 重新拉起调试浏览器并回传 `SOGOU_CDP_PORT` 再继续；浏览器不可用时应按前述「免 Cookie 降级」处理，切勿带无效端口强行解析。
 
 ### 缺失处置
@@ -281,7 +281,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 3. 出口是否已解除风控，须按「零人工取证决策链」判定，不得凭冷却时间到期直接假定恢复：
    - ① 经 `chrome-devtools` 拉起真实有头实例并 `export SOGOU_CDP_PORT=<回传端口>`，显式注入后复跑 `check-deps.js` 与 `resolve_midlink.js --check`；
    - ② 按 `wechat-article-search` 工序访问 `www.sogou.com` 主域 → 微信搜索页，取完整三键 Cookie 并跑 `check-deps.js --cookie-file` 确认 `cookie.ok=true`；
-   - ③ 仅对首个差集词做一次探测检索；若携完整 Cookie 仍退出码 1 + `ANTI_SPIDER`，且有头浏览器直访 `weixin.sogou.com/weixin` 结果页为空文档，即判**出口 IP / 会话维封锁仍生效**，立即停止本轮检索、不启用有头兜底、不累加 `searchedKeywords`，维持 `antispider_partial` 并写 `nextRetryAt` 与 `note`，交下一轮冷却或人工更换出口 IP。
+   - ③ 仅对首个差集词做一次探测检索；若退出码 1 + `ANTI_SPIDER`，须先用**新入口** `www.sogou.com/iweixin?tab=weixin_vertical&query=<词>`（纯 HTTP）复核：若新入口 200 且含 `<article class="result-card">`，说明并非封锁、应改走新入口继续检索（**不得**沿用旧入口空页判封锁）；仅当新入口亦无结果（非 200 或 0 条）时，才判**出口 IP / 会话维封锁仍生效**，立即停止本轮检索、不启用有头兜底、不累加 `searchedKeywords`，维持 `antispider_partial` 并写 `nextRetryAt` 与 `note`，交下一轮冷却或人工更换出口 IP。
 4. `pendingKeywords` 中所有词的写法一律以「任务卡配置表」为准；`diff-keywords --json` 的 `pendingDrift` 非空即提示命名漂移，须先按配置表修正再续跑。
 
 ### 关键词覆盖唯一机读判据
@@ -345,7 +345,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
   | 1 | 无 `ANTI_SPIDER`（网络中断 / 连接重置等） | 请求失败、一篇未取到 | 视为临时网络故障，按退避公式重试；**严禁**把该情形伪装为 `total:0` 空列表（脚本自身已保证失败时不返回空列表） |
   | 2 | — | 参数非法（如 `-n 0` / 非数字 / 未知选项） | 立即中止本轮并报告，属本技能调用姿势错误，须修正 `[search_script_dir]` 与参数后再调用 |
 
-- **会话级反爬熔断（F4 硬约束，分 F4a / F4b）**：同一执行内若连续 ≥2 个关键词命中 `ANTI_SPIDER`（退出码 1 + 含 `ANTI_SPIDER`），判定「当前出口 IP / 会话已被风控」。**「停止继续检索」与「丢弃已取回的数据」是两个独立决策，必须分开处置**——检索走 `weixin.sogou.com`，抓取走 `mp.weixin.qq.com`，后者不受前者风控影响：
+- **会话级反爬熔断（F4 硬约束，分 F4a / F4b）**：同一执行内若连续 ≥2 个关键词命中 `ANTI_SPIDER`（退出码 1 + 含 `ANTI_SPIDER`），判定「当前出口 IP / 会话已被风控」。**「停止继续检索」与「丢弃已取回的数据」是两个独立决策，必须分开处置**——检索走搜狗微信垂类搜索入口（当前为 `www.sogou.com/iweixin`），抓取走 `mp.weixin.qq.com`，后者不受前者风控影响：
   - **F4a（检索熔断，默认）**：立即**停止继续发起检索请求**（不等候、不空转、不对已被标记会话维反爬的关键词重复硬试），**但保留已取回的检索结果并继续走「去重 → 过滤 → 抓取 → 闸门 → 入库」**。处置：该卡 `status=antispider_partial`，未检索的关键词写入 `pendingKeywords`，`note` 写明已取回量与待补词。
   - **F4b（整体终止）**：仅当**本轮已取回结果数 = 0 且全部关键词均命中 `ANTI_SPIDER`** 时触发——此时无数据可处理，才整体终止本轮。
   > **实测依据**：原 F4 把两条语义合并，曾使「第 1 个关键词已成功取回 49 条真实结果、第 2 个词起被反爬」的场景产出归零；而那 49 条中实际有 14 篇完全可入库。按 F4a 处置后同一批数据产出 14 篇。
