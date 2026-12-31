@@ -123,7 +123,7 @@ python doctor_report.py --prefilter run/prefilter.json --check run/check_result.
     --diagnose run/diagnose.json --fix run/fix_result.json --out run/report.json --md run/report.md
 ```
 
-回写动作（`build_writeback_payload`）：以 Web 实时源为基底，先按 `--baseline` 把 6 个用户态字段整库恢复为批检前快照值（撤销 `check_source` 写入的分组标记与响应耗时），再只覆盖补丁指定的技术字段，最后 `POST /saveBookSources` 批量写回；写回后重新读取全量源对照基线核对用户态差异数（应为 0）与真实变更源数。
+回写动作（`build_writeback_payload`）：以 Web 实时源为基底，先按 `--baseline` 把 6 个用户态字段与 `bookSourceComment` 整库恢复为批检前快照值（撤销 `check_source` 写入的分组标记、响应耗时与 `// Error:` 错误注释），再只覆盖补丁指定的技术字段，最后 `POST /saveBookSources` 批量写回；写回后重新读取全量源对照基线核对用户态差异数（应为 0）与真实变更源数。删除失效源走 `POST /deleteBookSources`，请求体是 **BookSource 对象数组**（`[{"bookSourceUrl": "..."}]`，字符串数组会被 Gson 拒绝）。
 
 ### 2.7 一键编排（可选）
 
@@ -150,7 +150,7 @@ python doctor_pipeline.py --run-dir run/x --from-web --dry-run     # 只打印�
 ## 4. 保态红线与删除授权
 
 1. 用户态 6 字段（`enabled`、`enabledExplore`、`customOrder`、`weight`、`respondTime`、`bookSourceGroup`）在回写中逐条保留；终检差异数必须为 0。
-2. 校验服务会为失效源写入分组标记与 `respondTime`，属预期副作用；批量执行结束后用基线快照统一恢复，避免污染用户分组。
+2. 校验服务会为失效源写入分组标记、`respondTime` 与 `// Error:` 开头的 `bookSourceComment`，属预期副作用；`--baseline` 快照统一恢复时一并还原这 6 个字段与 `bookSourceComment`，避免污染用户分组与注释。
 3. 删除手机端书源不可逆，须分两步：先 `--delete-failed` 不加 `--apply` 产出清单，人工核对后加 `--apply` 执行；`--delete-allowlist` 可把删除范围收敛到已确认清单。
 4. 报告与产物不写入明文 Token、Cookie 与正文内容。
 

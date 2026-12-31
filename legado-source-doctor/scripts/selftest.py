@@ -17,9 +17,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (build_payload, copy_path, detect_waf, host_of_url,  # noqa: E402
-                           is_blocked_host, judge_source_status, probe_services, probe_url,
-                           set_path, sniff_charset, state_diff)
+from doctor_common import (build_payload, copy_path, delete_payload, detect_waf,  # noqa: E402
+                           host_of_url, is_blocked_host, judge_source_status, probe_services,
+                           probe_url, set_path, sniff_charset, state_diff)
 from doctor_lint import lint_source  # noqa: E402
 from doctor_check import build_rows, links_from_reason, parse_summary, replay_ckpt  # noqa: E402
 from doctor_diagnose import classify_error, diagnose  # noqa: E402
@@ -512,6 +512,24 @@ def t_check_resume_replay():
 def t_check_resume_replay_legacy():
     st = replay_ckpt([])
     assert st == {"bad": {}, "good": [], "timed": [], "done": set()}, st
+
+
+@case("回写：基线恢复同时还原 bookSourceComment（撤销校验写入的 // Error: 污染）")
+def t_writeback_comment_restore():
+    before = {"u": {"bookSourceUrl": "u", "bookSourceComment": "// Error: 搜索失效\n原注释",
+                    "searchUrl": "s", "enabled": True, "respondTime": 999}}
+    baseline = {"u": {"bookSourceUrl": "u", "bookSourceComment": "原注释",
+                      "searchUrl": "s", "enabled": True, "respondTime": 10}}
+    payload, written, restored = build_writeback_payload({}, before, baseline)
+    assert restored == 1 and len(payload) == 1, (restored, payload)
+    assert payload[0]["bookSourceComment"] == "原注释" and payload[0]["respondTime"] == 10
+    assert written == []
+
+
+@case("删除：deleteBookSources 载荷为 BookSource 对象数组")
+def t_delete_payload():
+    assert delete_payload(["https://a.com"]) == [{"bookSourceUrl": "https://a.com"}]
+    assert delete_payload([]) == [] and delete_payload(None) == []
 
 
 def main():

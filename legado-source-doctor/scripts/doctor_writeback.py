@@ -23,6 +23,9 @@ from doctor_common import (USER_STATE_FIELDS, LegadoWeb, dump_json, ensure_servi
                            load_config, load_json, note, set_path, state_diff)
 
 TECH_EXCLUDE = ("respondTime", "bookSourceGroup", "bookSourceComment")
+# check_source 会往失效源的 bookSourceComment 前置「// Error: ...」，属校验副作用；
+# 提供 --baseline 时一并按快照恢复（用户态 6 字段之外唯一需要还原的写法字段）。
+RESTORE_EXTRA_FIELDS = ("bookSourceComment",)
 
 
 def build_writeback_payload(fixed, before, baseline=None):
@@ -40,7 +43,7 @@ def build_writeback_payload(fixed, before, baseline=None):
         if baseline and url in baseline:
             b = baseline[url]
             changed = False
-            for f in USER_STATE_FIELDS:
+            for f in USER_STATE_FIELDS + RESTORE_EXTRA_FIELDS:
                 if f in b and upd.get(f) != b.get(f):
                     upd[f] = b.get(f)
                     changed = True
@@ -135,6 +138,8 @@ def main():
             continue  # 已按授权删除的源不在 after 中，不判为差异
         ref = (baseline or {}).get(u, b)
         sd = state_diff(ref, a)
+        if baseline and ref.get("bookSourceComment") != a.get("bookSourceComment"):
+            sd = list(sd) + ["bookSourceComment"]
         if sd:
             diffs.append({"url": u, "fields": sd})
         tb = {k: b.get(k) for k in b if k not in TECH_EXCLUDE}
