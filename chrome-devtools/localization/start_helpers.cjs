@@ -136,6 +136,41 @@ function copyDirRobust(src, dst, { exclude, onSkip, rel = '' }) {
   }
 }
 
+// 2026-12-31 新增：过期检测 —— 源头 User Data 的关键登录态文件比临时副本新（或副本缺失）
+// 即视为「陈旧快照」，需增量刷新；返回待刷新的相对路径列表。
+function findStaleCriticalFiles(srcUserDir, dst) {
+  const stale = [];
+  for (const rel of CRITICAL_PROFILE_FILES) {
+    const s = path.join(srcUserDir, ...rel.split('/'));
+    const d = path.join(dst, ...rel.split('/'));
+    try {
+      const ss = fs.statSync(s);
+      let ds = null;
+      try { ds = fs.statSync(d); } catch (_) { ds = null; }
+      if (!ds || ss.mtimeMs > ds.mtimeMs || ss.size !== ds.size) stale.push(rel);
+    } catch (_) { /* 源头无此文件：跳过 */ }
+  }
+  return stale;
+}
+
+// 增量刷新指定文件；被占用/锁定（如运行中浏览器的 Cookies 主库）时保留旧副本并计入 failed
+function syncCriticalFiles(srcUserDir, dst, rels) {
+  let refreshed = 0;
+  let failed = 0;
+  for (const rel of rels) {
+    const s = path.join(srcUserDir, ...rel.split('/'));
+    const d = path.join(dst, ...rel.split('/'));
+    try {
+      fs.mkdirSync(path.dirname(d), { recursive: true });
+      fs.copyFileSync(s, d);
+      refreshed++;
+    } catch (_) {
+      failed++;
+    }
+  }
+  return { refreshed, failed };
+}
+
 // 问题2修复：将真实 User Data 全量拷贝到系统临时目录下的稳定目录，
 // 以继承登录态 / Cookie，但隔离新实例写入、避免污染真实 profile 与单实例锁冲突。
 // 返回 { path, reused, skipped, skippedFiles, missingCritical }：
@@ -151,12 +186,24 @@ function prepareTempProfile(srcUserDir, { refresh = false, dst = path.join(os.tm
   }
   let reused = false;
   let skipped = 0;
+  let staleRefreshed = 0;
+  let staleFailed = 0;
   const skippedFiles = [];
   if (fs.existsSync(dst)) {
     if (refresh) {
       fs.rmSync(dst, { recursive: true, force: true });
     } else {
-      reused = true; // 复用既有拷贝（登录态快照仍有效）
+      reused = true; // 复用既有拷贝
+      // ⚠️ 2026-12-31 修复（登录态不继承）：原实现只要 dst 存在就无条件 reused=true，
+      //   会无限期沿用旧快照 —— 源头（真实 User Data）更新的 Cookie / 登录凭据永远进不来，
+      //   表现为「9223 实例已启动、却仍是未登录状态」。现改为复用前做「过期检查」：
+      //   关键登录态文件在源头更新过（mtime 更新或大小变化）即增量刷新该文件。
+      const stale = findStaleCriticalFiles(srcUserDir, dst);
+      if (stale.length > 0) {
+        const r = syncCriticalFiles(srcUserDir, dst, stale);
+        staleRefreshed = r.refreshed;
+        staleFailed = r.failed;
+      }
     }
   }
   if (!reused) {
@@ -171,7 +218,7 @@ function prepareTempProfile(srcUserDir, { refresh = false, dst = path.join(os.tm
   const missingCritical = CRITICAL_PROFILE_FILES.filter(
     (f) => !fs.existsSync(path.join(dst, f.split('/').join(path.sep)))
   );
-  return { path: dst, reused, skipped, skippedFiles, missingCritical };
+  return { path: dst, reused, skipped, skippedFiles, missingCritical, staleRefreshed, staleFailed };
 }
 
 // 问题1修复：扫描 [min,max] 端口，返回首个「已响应且属于目标浏览器(360/Chrome)」的端口；
@@ -194,4 +241,5 @@ async function findAnyCdpPort(min = 9222, max = 9240) {
 module.exports = {
   probePort, profileLocked, isBrowserRunning, browserUA, isTargetBrowserOnPort,
   PROFILE_LOCK_FILES, CRITICAL_PROFILE_FILES, prepareTempProfile, findTargetCdpPort, findAnyCdpPort,
+  findStaleCriticalFiles, syncCriticalFiles,
 };

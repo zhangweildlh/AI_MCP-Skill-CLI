@@ -598,6 +598,31 @@ function test(name, fn) {
     }
   });
 
+  // --- T23: prepareTempProfile 过期快照自动刷新（2026-12-31 回归：登录态不继承）---
+  test('prepareTempProfile：复用旧副本时若源头关键登录态文件已更新→自动刷新该文件', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cdt-tmp-stale-'));
+    const src = path.join(root, 'src');
+    const dst = path.join(root, 'dst');
+    fs.mkdirSync(path.join(src, 'Default', 'Network'), { recursive: true });
+    fs.writeFileSync(path.join(src, 'Local State'), '{}');
+    fs.writeFileSync(path.join(src, 'Default', 'Preferences'), '{}');
+    fs.writeFileSync(path.join(src, 'Default', 'Login Data'), 'x');
+    fs.writeFileSync(path.join(src, 'Default', 'Network', 'Cookies'), 'v1');
+    try {
+      prepareTempProfile(src, { dst });
+      // 源头更新 Cookie（较副本更新）→ 复用时应增量刷新
+      fs.writeFileSync(path.join(src, 'Default', 'Network', 'Cookies'), 'v2-new');
+      const fut = new Date(Date.now() + 5000);
+      fs.utimesSync(path.join(src, 'Default', 'Network', 'Cookies'), fut, fut);
+      const r = prepareTempProfile(src, { dst });
+      assert.strictEqual(r.reused, true, '仍属复用模式');
+      assert.ok(r.staleRefreshed >= 1, '应至少刷新 1 个过期关键文件');
+      assert.strictEqual(fs.readFileSync(path.join(dst, 'Default', 'Network', 'Cookies'), 'utf8'), 'v2-new');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // 顺序执行全部收集到的测试（支持 async，如 probePort 真实端口探针），任一失败即中止并清理。
   (async () => {
     for (const t of tests) {
