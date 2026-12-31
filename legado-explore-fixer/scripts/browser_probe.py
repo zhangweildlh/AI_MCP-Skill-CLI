@@ -210,6 +210,18 @@ def build_targets(sources, detect_rows=None):
     return targets
 
 
+def _extract_cli_json(text):
+    """从宿主 CLI 输出提取 evaluate_script 返回的 JSON（```json 围栏或裸 JSON）。"""
+    text = text or ""
+    m = re.search(r"```json\s*(\{.*\})\s*```", text, re.S)
+    if m:
+        return m.group(1)
+    i, j = text.find("{"), text.rfind("}")
+    if 0 <= i < j:
+        return text[i:j + 1]
+    return None
+
+
 def drive(cli, targets, out_dir, html_limit=90000):
     """逐源取证：导航 → 页面上下文求值 → 产物落盘；单源失败记录后继续。"""
     os.makedirs(out_dir, exist_ok=True)
@@ -220,18 +232,19 @@ def drive(cli, targets, out_dir, html_limit=90000):
                "kind_url": t.get("kind_url", ""), "fmt": t.get("fmt", ""), "error": ""}
         page_id = None
         try:
-            out = cli.call("new_page", "--url", t["kind_url"], "--timeout", "25000")
+            # 宿主 CLI 契约（实测确认）：new_page/evaluate_script/close_page 的主参数
+            # 均为**位置参数**（--url/--function/--page-id 是 MCP 工具 schema 的属性名，
+            # 不是 CLI 旗标）；evaluate_script 返回以 ```json 围栏内联输出，不走 --filePath
+            # （受 daemon 工作区根约束，跨目录落盘必然 FileNotFoundError）。
+            out = cli.call("new_page", t["kind_url"], "--timeout", "25000")
             page_id = _parse_selected_page_id(out)
             time.sleep(1.5)
-            tmp = os.path.join(out_dir, "_tmp_eval.json")
-            cli.call("evaluate_script", "--function", _PROBE_JS, "--filePath", tmp)
-            with open(tmp, encoding="utf-8") as f:
-                body = f.read()
+            body = cli.call("evaluate_script", _PROBE_JS)
+            payload = _extract_cli_json(body)
             try:
-                rec["probe"] = json.loads(body)
+                rec["probe"] = json.loads(payload) if payload else {"raw_parse_fail": body[:200]}
             except Exception:
                 rec["probe"] = {"raw_parse_fail": body[:200]}
-            os.remove(tmp)
             # CSR 判定：原始响应无锚点/极短，而渲染 DOM 链接多
             raw = (rec.get("probe") or {}).get("raw") or {}
             dom_links = (rec.get("probe") or {}).get("linkCount") or 0
@@ -247,15 +260,16 @@ def drive(cli, targets, out_dir, html_limit=90000):
         finally:
             if page_id is not None:
                 try:
-                    cli.call("close_page", "--page-id", str(page_id))
+                    cli.call("close_page", str(page_id))
                 except Exception:
                     pass
         dump_json(rec, os.path.join(out_dir, slug + ".json"))
         manifest.append({"slug": slug, "name": t["name"], "url": t["url"],
                          "render_kind": rec.get("render_kind", ""),
                          "error": rec.get("error", "")})
-        note("[%s] %s render=%s err=%s" % (slug, t["name"][:12],
-                                           rec.get("render_kind", ""), rec["error"][:40]))
+        note("[%s] %s render=%s links=%s err=%s" % (
+            slug, t["name"][:12], rec.get("render_kind", ""),
+            (rec.get("probe") or {}).get("linkCount", "-"), rec["error"][:40]))
     dump_json({"generated_by": "browser_probe.py", "targets": len(targets),
                "items": manifest}, os.path.join(out_dir, "manifest.json"))
     note("MANIFEST:", len(manifest), "项 | SAVED:", os.path.join(out_dir, "manifest.json"))
