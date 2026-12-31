@@ -10,6 +10,7 @@
 """
 import json
 import os
+import re
 import socket
 import ssl
 import sys
@@ -36,6 +37,9 @@ DEFAULTS = {
     "max_fix_rounds": 3,      # 单源精修最大轮数
     "keyword": "测试",         # 搜索关键词
     "delete_failed": False,   # 精修失败是否从手机端删除（默认关闭，须显式开启）
+    "fix_dry_run": False,     # 精修只生成候选补丁、不推真机（默认关闭）
+    "search_probe": False,    # S1 是否探测站点常见搜索路径（会额外发起 HTTP，默认关闭）
+    "verify_strict": True,    # 复验是否要求书籍总数>0 且章节数>1（日志给出统计时生效）
 }
 
 ENV_MAP = {
@@ -81,7 +85,8 @@ def load_config(args=None, config_path=None):
     for k in ("batch_size", "web_port", "connect_workers", "connect_timeout",
               "max_fix_rounds", "check_timeout", "debug_timeout"):
         cfg[k] = int(cfg[k])
-    cfg["delete_failed"] = bool(cfg["delete_failed"])
+    for k in ("delete_failed", "fix_dry_run", "search_probe", "verify_strict"):
+        cfg[k] = bool(cfg[k])
     if not cfg["mcp_token"] and cfg["mcp_config"] and os.path.isfile(cfg["mcp_config"]):
         try:
             with open(cfg["mcp_config"], encoding="utf-8") as f:
@@ -333,6 +338,10 @@ def judge_source_status(links):
     规则链（JS/正则/选择器/JSONPath/规则结构）存在确定性错误同样判「失效书源」；
     仅发现（explore）规则为空或失效、而四链路正常者判「有效书源」，不删除、不计失效。
     """
+    core_vals = [links.get(k) for k in CORE_LINKS]
+    if all(v is None for v in core_vals):
+        return {"status": "UNJUDGED", "failed_links": [],
+                "discover_only": False, "reason": "核心链路未取得判定结果（未返回或未测试）"}
     core_bad = [k for k in CORE_LINKS if not links.get(k, False)]
     if core_bad:
         return {"status": "INVALID", "failed_links": core_bad,
@@ -429,14 +438,56 @@ def is_blocked_host(host):
     return False
 
 
-def probe_url(url, timeout=10, ua="Mozilla/5.0 (Linux; Android 13)"):
+WAF_MARKERS = ("Verify Yourself", "验证码", "身份验证", "Just a moment", "cf-browser-verification",
+               "GOEDGE_WAF", "captcha", "Access denied", "请开启JavaScript", "安全检查",
+               "浏览器标识异常", "人机验证", "滑动验证")
+
+# 常见正文字段命中的字符集关键字（仅作提示，不替代真机 charset 选项）
+_GBK_RE = b"charset=[\"']?(gb2312|gbk|gb18030)"
+
+
+def host_of_url(url):
+    """取 scheme://host[:port]；无 scheme 时返回空串。"""
+    m = re.match(r"^(https?://[^/]+)", str(url or ""))
+    return m.group(1) if m else ""
+
+
+def detect_waf(text):
+    """从响应文本识别挑战页/访问控制页标记；命中返回标记词，否则返回 None。"""
+    if not text:
+        return None
+    head = text[:4000]
+    for k in WAF_MARKERS:
+        if k in head:
+            return k
+    return None
+
+
+def sniff_charset(raw, ctype=""):
+    """从 Content-Type 与页面头部嗅探字符集，返回建议 charset 或空串（仅提示）。"""
+    m = re.search(r"charset=([\w-]+)", (ctype or "").lower())
+    if m:
+        enc = m.group(1).lower()
+        return "gbk" if enc in ("gb2312", "gbk", "gb18030") else enc
+    if raw and _GBK_RE.search(raw[:2000].lower()):
+        return "gbk"
+    return ""
+
+
+def probe_url_ex(url, timeout=10, ua="Mozilla/5.0 (Linux; Android 13)"):
+    """连通性探测增强版：返回 dict，含状态、WAF 标记与字符集提示。
+
+    状态口径与 probe_url 一致（HTTP_xxx / CONN_FAIL_xxx / SKIPPED_PRIVATE_ADDRESS），
+    另追加 waf_marker（命中挑战页标记时非空）与 charset_hint（GBK 等非 UTF-8 提示）。
+    """
     clean = str(url).split("#")[0].strip()
     if not clean.startswith("http"):
         clean = "http://" + clean
     parts = urllib.parse.urlsplit(clean)
     host = parts.hostname or ""
     if is_blocked_host(host):
-        return clean, "SKIPPED_PRIVATE_ADDRESS", None
+        return {"url": clean, "status": "SKIPPED_PRIVATE_ADDRESS", "code": None,
+                "waf_marker": None, "charset_hint": ""}
     clean = urllib.parse.urlunsplit((
         parts.scheme, parts.netloc,
         urllib.parse.quote(parts.path, safe="/:@!$&'()*+,;=%"),
@@ -445,8 +496,25 @@ def probe_url(url, timeout=10, ua="Mozilla/5.0 (Linux; Android 13)"):
     try:
         req = urllib.request.Request(clean, headers={"User-Agent": ua})
         with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
-            return clean, "HTTP_%d" % r.status, r.status
+            raw = r.read(60000)
+            ctype = r.headers.get("Content-Type", "")
+            text = raw.decode("utf-8", "replace")
+            return {"url": clean, "status": "HTTP_%d" % r.status, "code": r.status,
+                    "waf_marker": detect_waf(text), "charset_hint": sniff_charset(raw, ctype)}
     except urllib.error.HTTPError as e:
-        return clean, "HTTP_%d" % e.code, e.code
+        try:
+            body = e.read(20000)
+        except Exception:
+            body = b""
+        text = body.decode("utf-8", "replace")
+        return {"url": clean, "status": "HTTP_%d" % e.code, "code": e.code,
+                "waf_marker": detect_waf(text), "charset_hint": sniff_charset(body, "")}
     except Exception as e:
-        return clean, "CONN_FAIL_" + type(e).__name__, None
+        return {"url": clean, "status": "CONN_FAIL_" + type(e).__name__, "code": None,
+                "waf_marker": None, "charset_hint": ""}
+
+
+def probe_url(url, timeout=10, ua="Mozilla/5.0 (Linux; Android 13)"):
+    """兼容旧签名的三返值包装。"""
+    r = probe_url_ex(url, timeout=timeout, ua=ua)
+    return r["url"], r["status"], r["code"]

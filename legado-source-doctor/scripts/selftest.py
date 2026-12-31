@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
 """正式回归自检：纯函数级校验，不触网、不依赖设备。
 
-覆盖：失效口径判定、保态写回与点分路径、第五链路静态校验、各精修补丁生成、
-批检结果解析、失败分组到链路的映射、调试日志解析。
+覆盖：失效口径判定（含 UNJUDGED）、保态写回/基线恢复与点分路径、第五链路静态校验
+（类型约束、replaceRegex、Rhino 边界、浏览器 API、java 白名单、文件源差异）、
+各精修补丁生成（R1 带 flags、R2 通用变量、R3 多函数、S1 多变体）、严格复验门、
+批检结果解析与未返回判定、失败分组到链路的映射、调试日志解析与亚型分类、
+报告数量守恒、六步编排计划。
 
 用法：
   python selftest.py            # 逐项输出 PASS/FAIL 并以退出码表态
@@ -14,12 +17,18 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (build_payload, copy_path, is_blocked_host, judge_source_status,  # noqa: E402
-                           probe_services, probe_url, set_path, state_diff)
+from doctor_common import (build_payload, copy_path, detect_waf, host_of_url,  # noqa: E402
+                           is_blocked_host, judge_source_status, probe_services, probe_url,
+                           set_path, state_diff)
 from doctor_lint import lint_source  # noqa: E402
-from doctor_check import links_from_reason, parse_summary  # noqa: E402
-from doctor_diagnose import diagnose  # noqa: E402
-from doctor_fix import apply_r1, apply_r2, apply_r3, apply_s1, materialize  # noqa: E402
+from doctor_check import build_rows, links_from_reason, parse_summary  # noqa: E402
+from doctor_diagnose import classify_error, diagnose  # noqa: E402
+from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_s1, build_candidates,  # noqa: E402
+                        materialize, verify_ok)
+from doctor_prefilter import classify as prefilter_classify, host_key  # noqa: E402
+from doctor_report import build_report  # noqa: E402
+from doctor_writeback import build_writeback_payload  # noqa: E402
+from doctor_pipeline import build_plan  # noqa: E402
 
 CASES = []
 
@@ -61,9 +70,14 @@ def t_rules_invalid():
     assert v["status"] == "INVALID" and v["failed_links"] == ["rules"], v
 
 
+@case("失效口径：五链路全未判定 → UNJUDGED，不判有效")
+def t_unjudged():
+    v = judge_source_status({"search": None, "detail": None, "toc": None, "content": None})
+    assert v["status"] == "UNJUDGED" and v["failed_links"] == [], v
+
+
 @case("静态校验：JS 内联正则按 Python 方言编译失败仅告警不阻断")
 def t_lint_regex_warn():
-    # Java 与 Python 对量词上界处理不同：a{2,1} 在 Python 报错，属典型方言差异，不得据此阻断
     src = {"bookSourceUrl": "u", "searchUrl": "@js:\nvar a=/a{2,1}/;",
            "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"},
            "ruleToc": {"chapterList": "a"}, "ruleContent": {"content": "b"}}
@@ -85,6 +99,14 @@ def t_private_block():
     assert is_blocked_host("example.com") is False
     st = probe_url("http://127.0.0.1:8080/x")[1]
     assert st == "SKIPPED_PRIVATE_ADDRESS", st
+
+
+@case("合规：WAF/挑战页标记识别与 host 归并")
+def t_waf_and_host():
+    assert detect_waf("<html>Just a moment...") == "Just a moment"
+    assert detect_waf("<html>normal page</html>") is None
+    assert host_of_url("https://a.com/x?y=1") == "https://a.com"
+    assert host_key("http://a.com/p1") == host_key("http://a.com/p2")
 
 
 @case("保态：用户态 6 字段差异被检出")
@@ -116,12 +138,16 @@ def t_copy_path():
     assert copy_path(dst, {}, "x.y") is False
 
 
-@case("静态校验：JS 括号不配平判 error")
+@case("静态校验：JS 括号不配平判 error；字符串内括号不误报")
 def t_lint_bracket():
     src = {"bookSourceUrl": "u", "searchUrl": "@js:\nfoo(",
            "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
     errs, _ = lint_source(src)
     assert "JS_BRACKET" in _types(errs), errs
+    ok_src = {"bookSourceUrl": "u", "searchUrl": "@js:\nvar a = ')(';",
+              "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    errs2, _ = lint_source(ok_src)
+    assert "JS_BRACKET" not in _types(errs2), errs2
 
 
 @case("静态校验：正则字面量误用除法判 error")
@@ -132,12 +158,13 @@ def t_lint_div_typo():
     assert "JS_REGEX_DIV_TYPO" in _types(errs), errs
 
 
-@case("静态校验：未判空下标判 warning")
+@case("静态校验：未判空下标判 warning 并标出可修规则 R1")
 def t_lint_unguarded():
     src = {"bookSourceUrl": "u", "searchUrl": "@js:\nvar a=result.match(/x(\\d+)/)[1];",
            "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
     errs, warns = lint_source(src)
     assert "JS_UNGUARDED_INDEX" in _types(warns), warns
+    assert any(w.get("fix_rule") == "R1" for w in warns), warns
 
 
 @case("静态校验：缺必备规则键判 error")
@@ -148,32 +175,101 @@ def t_lint_rule_keys():
     assert "RULE_KEY_MISSING" in _types(errs), errs
 
 
-@case("精修 R1：未判空下标被替换为安全解包")
+@case("静态校验：类型约束（header 对象 / concurrentRate 数字）判 error")
+def t_lint_types():
+    s1 = {"bookSourceUrl": "u", "bookSourceName": "n", "searchUrl": "https://x/s",
+          "header": {"User-Agent": "ua"},
+          "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    e1, _ = lint_source(s1)
+    assert "TYPE_MISMATCH" in _types(e1), e1
+    s2 = {"bookSourceUrl": "u", "bookSourceName": "n", "searchUrl": "https://x/s",
+          "concurrentRate": 1000,
+          "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    e2, _ = lint_source(s2)
+    assert any(x["path"] == "concurrentRate" for x in e2), e2
+
+
+@case("静态校验：replaceRegex 段数非法判 error")
+def t_lint_replace_regex():
+    src = {"bookSourceUrl": "u", "bookSourceName": "n", "searchUrl": "https://x/s",
+           "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"},
+           "ruleContent": {"content": "c", "replaceRegex": "广告"}}
+    errs, _ = lint_source(src)
+    assert "REPLACE_REGEX_FORMAT" in _types(errs), errs
+    good = {"bookSourceUrl": "u", "bookSourceName": "n", "searchUrl": "https://x/s",
+            "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"},
+            "ruleContent": {"content": "c", "replaceRegex": "广告##"}}
+    _, warns = lint_source(good)
+    assert "REPLACE_REGEX_FORMAT" not in _types(warns)
+
+
+@case("静态校验：Rhino 不支持语法（async/class/.then/调用处展开）判 error")
+def t_lint_rhino():
+    s1 = {"bookSourceUrl": "u", "bookSourceName": "n", "searchUrl": "@js:\nasync function f(){}",
+          "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    e1, _ = lint_source(s1)
+    assert "JS_RHINO_UNSUPPORTED" in _types(e1), e1
+    s2 = {"bookSourceUrl": "u", "bookSourceName": "n", "searchUrl": "@js:\nvar a=[1]; f(...a);",
+          "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    e2, _ = lint_source(s2)
+    assert "JS_RHINO_UNSUPPORTED" in _types(e2), e2
+
+
+@case("静态校验：浏览器 API 与未知 java API 仅告警不阻断")
+def t_lint_browser_java_warn():
+    src = {"bookSourceUrl": "u", "bookSourceName": "n",
+           "searchUrl": "@js:\nwindow.alert(1); java.notExistApi(1);",
+           "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    errs, warns = lint_source(src)
+    wt = _types(warns)
+    assert "JS_BROWSER_API" in wt and "JAVA_API_UNKNOWN" in wt, warns
+    assert "JS_BROWSER_API" not in _types(errs) and "JAVA_API_UNKNOWN" not in _types(errs), errs
+
+
+@case("静态校验：文件源(bookSourceType=3)不要求目录/正文，提示 downloadUrls")
+def t_lint_file_source():
+    src = {"bookSourceType": 3, "bookSourceUrl": "u", "bookSourceName": "n",
+           "searchUrl": "https://x/s",
+           "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    errs, warns = lint_source(src)
+    assert "RULE_TOC_MISSING" not in _types(warns) and "RULE_CONTENT_MISSING" not in _types(warns), warns
+    assert "FILE_SOURCE_NO_DOWNLOAD" in _types(warns), warns
+    assert not errs, errs
+
+
+@case("精修 R1：未判空下标被替换为安全解包（支持带 flags 正则）")
 def t_r1():
-    src = {"searchUrl": "@js:\nvar a=result.match(/x(\\d+)/)[1];", "ruleContent": {"content": "z"}}
+    src = {"searchUrl": "@js:\nvar a=result.match(/x(\\d+)/g)[1];", "ruleContent": {"content": "z"}}
     p = apply_r1(src)
     assert any("function(m)" in v for v in p.values()), p
 
 
-@case("精修 R2：JSON.parse 注入尾随逗号容错")
+@case("精修 R2：JSON.parse 注入尾随逗号容错（任意变量名）")
 def t_r2():
-    src = {"searchUrl": "@js:\nvar d=JSON.parse(result);"}
+    src = {"searchUrl": "@js:\nvar d=JSON.parse(result); var e=JSON.parse(resp);",
+           "ruleContent": {"content": "z"}}
     p = apply_r2(src)
-    assert any("replace(/" in v for v in p.values()), p
+    v = p.get("searchUrl", "")
+    assert v.count("replace(/,") == 2, v
 
 
-@case("精修 R3：正则字面量误用被改正")
+@case("精修 R3：Math.floor/ceil 正则字面量误用被改正")
 def t_r3():
-    src = {"searchUrl": "@js:\njava.put('cid',Math.floor(/1000)+1)"}
+    src = {"searchUrl": "@js:\njava.put('cid',Math.floor(/1000)+1); var b=Math.ceil(/10);"}
     p = apply_r3(src)
-    assert any("1000" in v and "/1000" not in v for v in p.values()), p
+    v = p.get("searchUrl", "")
+    assert "Math.floor(1000)" in v and "Math.ceil(10)" in v, v
 
 
-@case("精修 S1：相对搜索路径补全为绝对地址")
+@case("精修 S1：相对搜索路径补全为绝对地址，并生成多路变体")
 def t_s1():
     src = {"bookSourceUrl": "https://x.com", "searchUrl": "/search?kw={{key}}"}
     p = apply_s1(src)
     assert p.get("searchUrl", "").startswith("https://x.com/"), p
+    src2 = {"bookSourceUrl": "https://x.com", "searchUrl": "https://x.com/search?kw={{key}}"}
+    cands = build_candidates(src2, {"error_code": "EMPTY_RESULT", "stage": "search",
+                                    "subtype": "EMPTY_SEARCH"})
+    assert sum(1 for t, _ in cands if t.startswith("S1_")) >= 2, cands
 
 
 @case("补丁落地：materialize 只改指定路径")
@@ -182,6 +278,16 @@ def t_materialize():
     out, applied = materialize(src, {"ruleContent.content": "new"})
     assert out["ruleContent"]["content"] == "new" and out["ruleContent"]["payAction"] == "p"
     assert "ruleContent.content" in applied
+
+
+@case("复验门：章节数<=1 或书籍数=0 判未通过，日志无统计时只看 debug_ok")
+def t_verify_gate():
+    assert verify_ok({"debug_ok": True, "chapter_count": 20, "book_count": 3}) is True
+    assert verify_ok({"debug_ok": True, "chapter_count": 1}) is False
+    assert verify_ok({"debug_ok": True, "book_count": 0}) is False
+    assert verify_ok({"debug_ok": True}) is True
+    assert verify_ok({"debug_ok": True, "chapter_count": 1}, strict=False) is True
+    assert verify_ok({"debug_ok": False}) is False
 
 
 @case("批检解析：✓/✗ 行提取")
@@ -206,6 +312,23 @@ def t_links_js():
     assert links["rules"] is False and links["search"] is True
 
 
+@case("批检行：NEED_CHECK 未返回结果判 UNJUDGED，不冒充有效")
+def t_rows_unjudged():
+    items = [{"url": "https://a.com", "class": "NEED_CHECK"},
+             {"url": "https://b.com", "class": "NEED_CHECK"}]
+    rows = build_rows(items, {"https://a.com": "搜索失效"}, {"https://b.com": []} if False else [good_url()],
+                      [], {})
+    st = {r["url"]: r["status"] for r in rows}
+    assert st["https://a.com"] == "INVALID", st
+    items2 = [{"url": "https://c.com", "class": "NEED_CHECK"}]
+    rows2 = build_rows(items2, {}, [], [], {})
+    assert rows2[0]["status"] == "UNJUDGED", rows2
+
+
+def good_url():
+    return "https://b.com"
+
+
 @case("调试日志解析：定位失败阶段与源码行")
 def t_diagnose_parse():
     text = ("[00:00.000] ︾开始解析搜索页\n[00:00.100] ≡获取成功:https://a\n"
@@ -213,7 +336,76 @@ def t_diagnose_parse():
             "TypeError: 无法读取 null 的属性 “1”\n  → 1 │ a = result.match(/x/)[1];\n")
     d = diagnose(text)
     assert d["stage"] == "search" and d["error_code"] == "JS_ECMASCRIPT", d
-    assert "match" in d["source_line"], d
+    assert d["subtype"] == "NULL_ACCESS" and "match" in d["source_line"], d
+
+
+@case("诊断亚型：JSON 语法错误 / 正则误用 / 网络可重试 / 源不存在")
+def t_diagnose_subtypes():
+    c1 = classify_error("org.htmlunit.corejs.javascript.SyntaxError: Unexpected token: ]")
+    assert c1 == ("JS_ECMASCRIPT", "JSON_SYNTAX"), c1
+    c2 = classify_error("com.script.ScriptException: java.util.regex.PatternSyntaxException: 正则文字没有限制")
+    assert c2 == ("OTHER_EXCEPTION", "REGEX_DIV_TYPO"), c2
+    d3 = diagnose("java.net.UnknownHostException: x.com")
+    assert d3["error_code"] == "NETWORK" and d3["retryable"] is True, d3
+    d4 = diagnose("错误: 未找到源:https://a.com")
+    assert d4["error_code"] == "SOURCE_NOT_FOUND" and d4["retryable"] is False, d4
+    d5 = diagnose("调试通道占用中, 请稍后再试")
+    assert d5["error_code"] == "CHANNEL_BUSY" and d5["retryable"] is True, d5
+
+
+@case("回写纯函数：补丁+基线恢复用户态，不丢其它字段")
+def t_writeback_payload():
+    before = {"u": {"bookSourceUrl": "u", "enabled": True, "respondTime": 999,
+                    "bookSourceGroup": "失效", "searchUrl": "old", "ruleSearch": {"bookList": "x"}}}
+    baseline = {"u": {"bookSourceUrl": "u", "enabled": True, "respondTime": 10,
+                      "bookSourceGroup": "我的分组", "searchUrl": "old"}}
+    fixed = {"u": {"patches": {"searchUrl": "new"}}}
+    payload, written, restored = build_writeback_payload(fixed, before, baseline)
+    assert written == ["u"] and restored == 1 and len(payload) == 1, (payload, written, restored)
+    assert payload[0]["searchUrl"] == "new" and payload[0]["respondTime"] == 10
+    assert payload[0]["bookSourceGroup"] == "我的分组" and payload[0]["ruleSearch"]["bookList"] == "x"
+
+
+@case("预筛分类：挑战页不判死；404/连接失败判 DEAD_SITE")
+def t_prefilter_classify():
+    assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_200", "code": 200,
+                                                   "waf_marker": None})[0] == "NEED_CHECK"
+    assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_404", "code": 404})[0] == "DEAD_SITE"
+    assert prefilter_classify({"lint_errors": []}, {"status": "CONN_FAIL_Timeout", "code": None})[0] == "DEAD_SITE"
+    assert prefilter_classify({"lint_errors": []}, {"status": "SKIPPED_PRIVATE_ADDRESS",
+                                                   "code": None})[0] == "SKIPPED_PRIVATE"
+    assert prefilter_classify({"lint_errors": ["E"]}, {"status": "HTTP_200", "code": 200})[0] == "STRUCT_INVALID"
+
+
+@case("报告：UNJUDGED 与其它分桶数量守恒")
+def t_report_conservation():
+    items = [{"url": "u1", "status": "VALID"},
+             {"url": "u2", "status": "INVALID", "prefilter_class": "NEED_CHECK"},
+             {"url": "u3", "status": "INVALID", "prefilter_class": "DEAD_SITE"},
+             {"url": "u4", "status": "UNJUDGED"},
+             {"url": "u5", "status": "SKIPPED"}]
+    diag = [{"url": "u2", "diagnosis": {"stage": "search", "error_code": "JS_ECMASCRIPT",
+                                        "subtype": "JSON_SYNTAX", "error_detail": "x"}}]
+    rep = build_report(items, diag, {})
+    assert rep["conservation"]["balanced"] is True, rep["conservation"]
+    assert rep["unjudged_total"] == 1 and rep["unfixed_invalid"] == 1 and rep["dead_site"] == 1
+    assert rep["diagnosis_subtype_dist"].get("JSON_SYNTAX") == 1, rep["diagnosis_subtype_dist"]
+
+
+@case("编排：build_plan 步骤顺序完整且透传关键参数")
+def t_pipeline_plan():
+    plan = build_plan("run_x", ["probe", "prefilter", "check", "diagnose", "fix", "writeback", "report"],
+                      from_web=True, opts={"baseline": "b.json", "max_rounds": 2, "only_rules": "R1,R2"})
+    names = [x["step"] for x in plan]
+    assert names == ["probe", "prefilter", "check", "diagnose", "fix", "writeback", "report"], names
+    pre = next(x for x in plan if x["step"] == "prefilter")
+    assert "--from-web" in pre["args"] and pre["out"].endswith("prefilter.json"), pre
+    fix = next(x for x in plan if x["step"] == "fix")
+    assert "--from-web" in fix["args"] and "--only-rules" in fix["args"], fix
+    wb = next(x for x in plan if x["step"] == "writeback")
+    assert "--baseline" in wb["args"] and "b.json" in wb["args"], wb
+    rep = next(x for x in plan if x["step"] == "report")
+    assert "--md" in rep["args"], rep
 
 
 def main():

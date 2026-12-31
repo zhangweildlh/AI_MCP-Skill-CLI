@@ -20,7 +20,7 @@
 3. 确认 MCP 端点与 Token（`--mcp-url` / `--mcp-token`，或 `--mcp-config` 指向 dynamic-mcp 桥接配置）。
 4. 确认 Web 端点（`--web-url`）；未显式给出时按 MCP 主机加 `web_port` 推导。
 5. 运行 `python scripts/selftest.py`，输出 `SELFTEST: N/N PASS` 后方可进入批量执行。
-6. 备份：执行前用 Web `/getBookSources` 导出一次全量书源快照，作为保态恢复基线。
+6. 用 Web `/getBookSources` 导出批检前全量快照（`baseline.json`），在回写与报告时以 `--baseline` 传入：它既是`check_source` 写入分组标记/响应耗时的恢复来源，也是终检对照基准。
 
 ## 2. 六步执行细则
 
@@ -36,10 +36,13 @@ python doctor_prefilter.py --from-web --out run/prefilter.json --lint-out run/li
 | 产出分类 | 含义 | 后续处置 |
 |---|---|---|
 | `NEED_CHECK` | 结构合法且站点可达 | 进入真机五链路校验 |
-| `STRUCT_INVALID` | 静态校验存在 error（规则键缺失、JS 语法错误、正则无法编译等） | 直接进入自动精修候选 |
+| `STRUCT_INVALID` | 静态校验存在 error（规则键缺失、JS 语法错误、正则无法编译、类型错配、Rhino 不支持语法等） | 直接进入自动精修候选 |
 | `DEAD_SITE` | HTTP 404/410 或连接层失败 | 站点侧不可修，按授权处置 |
+| `SKIPPED_PRIVATE` | 私网/回环/链路本地/云元数据地址 | 合规排除，不发起抓取 |
 
 去重策略：按 `bookSourceUrl` 去重，保留顺序为「启用 > 注释完整 > 分组多 > 更新时间新」。
+
+附加字段（不改变分类，供精修与人工参考）：`waf_suspected`/`waf_marker` 命中挑战页标记（优先查反爬而非改规则）；`charset_hint` 为 GBK/BIG5 等编码提示（S1 的 charset 变体依据）。连通性按 host 归并探测，同域只发一次请求，`host_probe_count` 记录去重后的探测数。
 
 ### 2.2 步二 静态规则链（第五链路）
 
@@ -51,14 +54,21 @@ python doctor_lint.py --in sources.json --out run/lint.json
 
 | 检查项 | 级别 | 说明 |
 |---|---|---|
-| JS 括号/花括号不配平 | error | 直接导致脚本异常 |
-| 正则字面量被当作除数 | error | Rhino 报「正则表达式文字没有限制」 |
-| 正则无法编译 | error | 规则内联正则在语法上非法 |
-| 规则键缺失（`bookList`/`name`/`bookUrl` 等） | error | 搜索链路必然失效 |
-| 未判空下标 `X.match(R)[n]` | warning | R1 精修目标 |
-| `JSON.parse` 无容错 | warning | R2 精修目标 |
-| 选择器 `@attr` 写法可疑 | warning | 需人工核对 |
-| 缺 `ruleToc` / `ruleContent` | warning | 部分站点确实不需要 |
+| JS 括号/花括号不配平（剥离字符串与注释后判定） | error | 直接导致脚本异常 |
+| Rhino 不支持语法（`async`/`await`/`class`/`.then(`/调用处 `...` 展开） | error | 引擎内必报错 |
+| 正则字面量被当作除数（`Math.floor(/1000)` 等） | error | Rhino 报「正则表达式文字没有限制」，标记可修 R3 |
+| 正则无法编译 | warning | 规则内联正则在 Python 方言下非法（Java 方言可能可用，需人工确认） |
+| 规则键缺失（`ruleSearch.bookList`/`name`/`bookUrl`） | error | 搜索链路必然失效 |
+| 顶层缺 `bookSourceUrl`/`bookSourceName`/`searchUrl` | error | 无法导入或无法搜索 |
+| 类型错配（`header` 写成对象、`concurrentRate` 写成数字） | error | 导入后行为异常 |
+| `bookUrlPattern`/`sourceRegex` 正则非法 | error | 运行时报错 |
+| `replaceRegex` 结构非法（段数不是 2–3、正则为空） | error | 清洗规则不生效 |
+| 未判空下标 `X.match(R)[n]` | warning | 标记可修 R1 |
+| `JSON.parse` 无容错 | warning | 标记可修 R2 |
+| 未知顶层/规则字段、`@attr` 写法可疑、浏览器 API 误用、未知 `java.*`、`.*` 跨行提示 | warning | 人工核对；不阻断真机校验 |
+| 缺 `ruleToc` / `ruleContent` | warning | 文件源（`bookSourceType=3`）豁免，改为提示配置 `downloadUrls` |
+
+`lint.json` 的每条 issue 带 `fix_rule`（可选 `R1`/`R2`/`R3`）与汇总 `error_dist`/`warning_dist`；error 决定该源在预筛进入 `STRUCT_INVALID`。
 
 ### 2.3 步三 真机五链路校验
 
@@ -74,6 +84,7 @@ python doctor_check.py --in run/prefilter.json --lint-in run/lint.json --out run
 2. `check_source` 对 `urls` 中不存在的源会整批原子报错「未找到源:」，脚本自动剔除该源后重试本批。
 3. 校验期 `debug_source` 与 `eval_js` 报忙，不得并发调用。
 4. 整批超时按 `check_timeout` 控制；超时的批次记为未判定，进入退避重试队列。
+5. 批检未返回（被丢弃或未轮到）的 `NEED_CHECK` 源一律记 `UNJUDGED`，**不得默认判有效**；`UNJUDGED` 在报告中独立成桶，既不自动删除也不计入通过。
 
 ### 2.4 步四 逐源诊断
 
@@ -89,21 +100,42 @@ python doctor_diagnose.py --in run/check_result.json --out run/diagnose.json
 
 ```bash
 python doctor_fix.py --in run/diagnose.json --sources sources.json --out run/fix_result.json
+python doctor_fix.py --in run/diagnose.json --from-web --out run/fix_result.json --max-rounds 3
+python doctor_fix.py --in run/diagnose.json --sources sources.json --out run/fix_preview.json --dry-run
 ```
 
-硬门：补丁必须经 `debug_source` 四链路全绿才保留，否则立即回滚原源；每源最多 `max_rounds` 轮。
+硬门：补丁必须经 `debug_source` 四链路全绿才保留，否则立即回滚原源；`verify_strict` 开启（默认）时，日志
+若给出 `◇书籍总数` 与 `◇目录总数`，还须满足书籍总数 > 0、章节数 > 1；每源最多 `max_fix_rounds` 个候选。
+
+候选生成按诊断结果分派：`R1`（NULL_ACCESS 且源码行含 `.match(`）、`R2`（JSON_SYNTAX 且涉及 `JSON.parse`）、
+`R3`（REGEX_DIV_TYPO）、`S1`（搜索阶段 EMPTY_RESULT，按「相对地址补全 → charset 变体 → 常见搜索路径」给出多变体）。
+常用开关：`--only-rules R1,R2` 限定规则；`--select <url子串>` 聚焦少量源；`--limit N`；`--dry-run` 只落候选不推真机；
+`--resume` 跳过输出中已成功的源；配置 `search_probe=true` 时先 HTTP 探测候选搜索地址再推送。
 
 发现规则缺失不进入本步（按 `SKILL.md` 第 3 节口径仍属有效书源）；加 `--fix-explore` 时才尝试结构补全，且补全结果同样要过四链路硬门。
 
 ### 2.6 步六 回写与报告
 
 ```bash
-python doctor_writeback.py --fix run/fix_result.json --check run/check_result.json --out run/writeback.json
+python doctor_writeback.py --fix run/fix_result.json --check run/check_result.json \
+    --baseline run/baseline.json --out run/writeback.json
 python doctor_report.py --prefilter run/prefilter.json --check run/check_result.json \
     --diagnose run/diagnose.json --fix run/fix_result.json --out run/report.json --md run/report.md
 ```
 
-回写动作：以 Web 实时源为基底，仅覆盖补丁指定的技术字段后调用 `POST /saveBookSources` 批量写回；写回后重新读取全量源核对用户态差异数。
+回写动作（`build_writeback_payload`）：以 Web 实时源为基底，先按 `--baseline` 把 6 个用户态字段整库恢复为批检前快照值（撤销 `check_source` 写入的分组标记与响应耗时），再只覆盖补丁指定的技术字段，最后 `POST /saveBookSources` 批量写回；写回后重新读取全量源对照基线核对用户态差异数（应为 0）与真实变更源数。
+
+### 2.7 一键编排（可选）
+
+以上六步可用 `doctor_pipeline.py` 串起，等价于按序调用各脚本，产物同落一个 run 目录：
+
+```bash
+python doctor_pipeline.py --run-dir run/20261231 --from-web --baseline run/baseline.json --max-rounds 3
+python doctor_pipeline.py --run-dir run/x --sources sources.json --steps prefilter,check,diagnose,fix,report
+python doctor_pipeline.py --run-dir run/x --from-web --dry-run     # 只打印计划
+```
+
+`--steps` 取 `all`（默认七步）或逗号子集；`--delete-failed` 与 `--apply` 同时给出才会在回写步真正删除；任一步非零退出即停，计划会写入 `plan.json`。
 
 ## 3. 断点续跑与并发纪律
 
@@ -111,7 +143,7 @@ python doctor_report.py --prefilter run/prefilter.json --check run/check_result.
 |---|---|---|
 | 五链路校验 | `check_result.json.jsonl` | 加 `--resume`，已完成的批次不再重复 |
 | 逐源诊断 | `diagnose.json` | 加 `--resume` |
-| 自动精修 | 无内置检查点 | 以 `fix_result.json` 的 `fixed` 为准，只对未出现其中的源重跑 |
+| 自动精修 | 无内置检查点 | 加 `--resume` 跳过 `fix_result.json` 中已成功/已尝试的源 |
 
 并发纪律：同一台手机同一时刻只允许一个 MCP 通道任务；`check_source`、`debug_source`、`eval_js` 三者互斥。
 
@@ -127,15 +159,18 @@ python doctor_report.py --prefilter run/prefilter.json --check run/check_result.
 `report.json` 的数量守恒等式：
 
 ```text
-输入总数 = 有效书源 + 站点不可达 + 精修成功 + 精修失败
+输入总数 = 有效书源 + 合规排除 + 未判定 + 站点不可达 + 精修成功 + 精修失败
 ```
 
 | 字段 | 判据 |
 |---|---|
 | `valid_total` | 搜索、详情、目录、正文全正常（含仅发现失效者） |
 | `valid_discover_only` | 其中仅发现规则失效者，不计失效 |
-| `fixed_verified` | 真机四链路复验通过并已回写 |
+| `unjudged_total` | 整批超时或批次未返回，须重试或转人工 |
+| `fixed_verified` | 真机四链路复验通过（严格门另要求书籍数>0、章节数>1）并已回写 |
 | `unfixed_invalid` | 精修失败，须按授权处置或转人工 |
+| `unfixed_by_code` | 未修复项按「阶段/错误码」聚合，用于判断是规则问题还是站点问题 |
+| `evidence_complete_ratio` | 证据链完整率（阶段+错误码+判定三项齐全的占比，应为 1.0） |
 | `conservation.balanced` | 等式成立为 `true` |
 
 证据链要求：每个失效或修复项具备「失败阶段、错误类别、原始规则、修复后规则、真机复验结果」五项记录，缺项即视为未完成。

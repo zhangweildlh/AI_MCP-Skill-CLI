@@ -4,7 +4,8 @@
 五链路定义：
   搜索 search / 详情 detail / 目录 toc / 正文 content / JS-规则-正则 rules
 口径（重要）：仅发现规则为空或发现失效、而搜索与详情目录正文均正常者，判为「有效书源」，
-不计入失效、不删除；核心四链路任一失效或规则链有确定性错误者判为「失效书源」。
+不计入失效、不删除；核心四链路任一失效或规则链有确定性错误者判为「失效书源」；
+未纳入任何批次返回结果的源判为「UNJUDGED 未判定」（不得当成有效）。
 
 用法：
   python doctor_check.py --in prefilter.json --out check_result.json --batch-size 50
@@ -23,6 +24,7 @@ from doctor_common import (LegadoMCP, append_jsonl, dump_json, ensure_services, 
 
 BAD_RE = re.compile(r"^✗\s+.*?\((https?://[^)]+)\):\s*(.*)$")
 GOOD_RE = re.compile(r"^✓\s+.*?\((https?://[^)]+)\)")
+MISSING_RE = re.compile(r"未找到源[:：]\s*([^\s,，;；]+)")
 
 GROUP_TO_LINK = {
     "搜索失效": "search", "搜索链接规则为空": "search",
@@ -68,6 +70,60 @@ def links_from_reason(reason, lint_errors):
     return links
 
 
+def _unjudged(reason):
+    links = {"search": None, "detail": None, "toc": None, "content": None,
+             "rules": None, "discover_failed": False, "site": None}
+    return links, {"status": "UNJUDGED", "failed_links": [], "discover_only": False,
+                   "reason": reason}
+
+
+def build_rows(items, bad, good, timed, lint_map):
+    """把批次结果折算成逐源五行链路判定行（纯函数，便于回归）。
+
+    关键约束：NEED_CHECK 且未被任何批次返回的源判 UNJUDGED，绝不默认为 VALID。
+    """
+    rows = []
+    timed = set(timed or [])
+    for x in items:
+        u = x["url"]
+        lint_errors = lint_map.get(u, [])
+        if u in bad:
+            links = links_from_reason(bad[u], lint_errors)
+            verdict = judge_source_status(links)
+            reason = bad[u]
+        elif u in good:
+            links = {"search": True, "detail": True, "toc": True, "content": True,
+                     "rules": not lint_errors, "discover_failed": False, "site": True}
+            verdict = judge_source_status(links)
+            reason = ""
+        elif u in timed:
+            links, verdict = _unjudged("整批超时未判定")
+            reason = "整批超时未判定"
+        elif x.get("class") == "DEAD_SITE":
+            links = {"search": False, "detail": False, "toc": False, "content": False,
+                     "rules": True, "discover_failed": False, "site": False}
+            verdict = judge_source_status(links)
+            reason = "网络不可达: " + str(x.get("reason", ""))
+        elif x.get("class") == "SKIPPED_PRIVATE":
+            links = {"search": None, "detail": None, "toc": None, "content": None,
+                     "rules": None, "discover_failed": False, "site": None}
+            verdict = {"status": "SKIPPED", "failed_links": [], "discover_only": False,
+                       "reason": "合规排除: " + str(x.get("reason", ""))}
+            reason = x.get("reason", "")
+        elif x.get("class") == "NEED_CHECK":
+            links, verdict = _unjudged("批次未返回该源（未进入任何批次结果）")
+            reason = "批次未返回该源"
+        else:
+            links = {"search": True, "detail": True, "toc": True, "content": True,
+                     "rules": not bool(lint_errors), "discover_failed": False, "site": True}
+            verdict = judge_source_status(links)
+            reason = "静态校验错误: " + json.dumps(lint_errors, ensure_ascii=False)[:200]
+        rows.append({"url": u, "prefilter_class": x.get("class"), "links": links,
+                     "status": verdict["status"], "discover_only": verdict["discover_only"],
+                     "reason": reason, "lint_errors": lint_errors})
+    return rows
+
+
 def main():
     p = argparse.ArgumentParser(description="真机五链路批量校验")
     p.add_argument("--in", dest="inp", required=True, help="prefilter.json 或书源集合 JSON")
@@ -85,15 +141,22 @@ def main():
     cfg = load_config(args)
     ensure_services(cfg)
     data = load_json(args.inp)
-    if "items" in data and data["items"] and isinstance(data["items"][0], dict) and "class" in data["items"][0]:
+    if isinstance(data, dict) and "items" in data and data["items"] \
+            and isinstance(data["items"][0], dict) and "class" in data["items"][0]:
         items = data["items"]
+    elif isinstance(data, dict) and "items" in data and data["items"]:
+        items = [{"url": x.get("url") or x.get("bookSourceUrl"), "class": "NEED_CHECK", "reason": ""}
+                 for x in data["items"]]
     else:
+        raw = data if isinstance(data, list) else data.get("data", [])
         items = [{"url": str(s.get("bookSourceUrl")), "class": "NEED_CHECK", "reason": ""}
-                 for s in (data if isinstance(data, list) else data.get("data", []))]
+                 for s in raw if isinstance(s, dict)]
     lint_map = {}
     if args.lint_in and os.path.isfile(args.lint_in):
-        for x in load_json(args.lint_in).get("items", []):
-            lint_map[x["url"]] = x.get("errors", [])
+        lit = load_json(args.lint_in)
+        key = "items"
+        for x in lit.get(key, []):
+            lint_map[x.get("url")] = x.get("errors", [])
     targets = [x["url"] for x in items if x.get("class") == "NEED_CHECK"]
     note("CHECK_TARGETS %d (prefilter total %d)" % (len(targets), len(items)))
 
@@ -117,10 +180,16 @@ def main():
             r = m.call("check_source", {"urls": batch, "timeoutSec": cfg["check_timeout"],
                                         "keyword": cfg["keyword"]}, retries=1, backoff=2.0)
             txt = r.get("text", "")
-            mm = re.search(r"未找到源:([^\s]+)", txt)
-            if mm:  # App 侧整批原子报错：剔除不存在的源后重试本批
-                rec["batch_urls"] = [u for u in batch if u != mm.group(1)]
-                batch = rec["batch_urls"]
+            # App 对不存在源整批原子报错：一次性剔除全部缺失源后重试本批
+            for _ in range(5):
+                missing = set(MISSING_RE.findall(txt))
+                if not missing:
+                    break
+                rec["missing"] = sorted(missing)
+                batch = [u for u in batch if u not in missing]
+                rec["batch_urls"] = batch
+                if not batch:
+                    break
                 r = m.call("check_source", {"urls": batch, "timeoutSec": cfg["check_timeout"],
                                             "keyword": cfg["keyword"]}, retries=1, backoff=2.0)
                 txt = r.get("text", "")
@@ -141,53 +210,13 @@ def main():
              (idx, len(batches), len(rec["batch_urls"]), len(rec["bad"]), len(rec["good"]),
               rec["timed_out"], time.time() - t0))
 
-    # 汇总五链路判定
-    rows = []
-    for x in items:
-        u = x["url"]
-        lint_errors = lint_map.get(u, [])
-        if u in bad:
-            links = links_from_reason(bad[u], lint_errors)
-            verdict = judge_source_status(links)
-            reason = bad[u]
-        elif u in good:
-            links = {"search": True, "detail": True, "toc": True, "content": True,
-                     "rules": not lint_errors, "discover_failed": False, "site": True}
-            verdict = judge_source_status(links)
-            reason = ""
-        elif u in timed:
-            links = {"search": False, "detail": False, "toc": False, "content": False,
-                     "rules": not bool(lint_errors), "discover_failed": False, "site": False}
-            verdict = judge_source_status(links)
-            reason = "整批超时未判定"
-        else:
-            if x.get("class") == "DEAD_SITE":
-                links = {"search": False, "detail": False, "toc": False, "content": False,
-                         "rules": True, "discover_failed": False, "site": False}
-                verdict = judge_source_status(links)
-                reason = "网络不可达: " + x.get("reason", "")
-            elif x.get("class") == "SKIPPED_PRIVATE":
-                links = {"search": None, "detail": None, "toc": None, "content": None,
-                         "rules": None, "discover_failed": False, "site": None}
-                verdict = {"status": "SKIPPED", "failed_links": [], "discover_only": False,
-                           "reason": "合规排除: " + x.get("reason", "")}
-                reason = x.get("reason", "")
-            else:
-                links = {"search": True, "detail": True, "toc": True, "content": True,
-                         "rules": not bool(lint_errors), "discover_failed": False, "site": True}
-                verdict = judge_source_status(links)
-                reason = "静态校验错误: " + json.dumps(lint_errors, ensure_ascii=False)[:200]
-        rows.append({"url": u, "prefilter_class": x.get("class"), "links": links,
-                     "status": verdict["status"], "discover_only": verdict["discover_only"],
-                     "reason": reason, "lint_errors": lint_errors})
-    dump_json({"total": len(rows),
-               "status_dist": dict(Counter(r["status"] for r in rows)),
-               "invalid_reasons": dict(Counter(r["reason"].split("|")[0].strip() for r in rows
-                                               if r["status"] == "INVALID")),
-               "batch_stats": stats, "timed_out_batches": len(timed),
-               "items": rows}, args.out)
-    note("CHECK_DONE %s invalid=%d" % (dict(Counter(r["status"] for r in rows)),
-                                       sum(1 for r in rows if r["status"] == "INVALID")))
+    rows = build_rows(items, bad, good, timed, lint_map)
+    dist = dict(Counter(r["status"] for r in rows))
+    invalid_reasons = dict(Counter(r["reason"].split("|")[0].strip() for r in rows
+                                   if r["status"] == "INVALID"))
+    dump_json({"total": len(rows), "status_dist": dist, "invalid_reasons": invalid_reasons,
+               "batch_stats": stats, "timed_out_batches": len(set(timed)), "items": rows}, args.out)
+    note("CHECK_DONE %s invalid=%d" % (dist, dist.get("INVALID", 0)))
 
 
 if __name__ == "__main__":

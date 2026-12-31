@@ -12,5 +12,8 @@
   "connect_timeout": 10,
   "max_fix_rounds": 3,
   "keyword": "测试",
-  "delete_failed": false
+  "delete_failed": false,
+  "fix_dry_run": false,
+  "search_probe": false,
+  "verify_strict": true
 }

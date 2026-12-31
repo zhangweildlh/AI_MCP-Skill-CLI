@@ -1,0 +1,150 @@
+# -*- coding: utf-8 -*-
+"""六步闭环编排器：一条命令按序调度 probe → prefilter → check → diagnose → fix → writeback → report。
+
+设计：
+- 纯编排，不复制任何业务逻辑；每步仍调用对应 doctor_*.py，产物落同一 run 目录；
+- build_plan() 为纯函数，可被 selftest.py 回归（不执行任何子进程）；
+- 任一步非零退出即停止并回显该步命令（默认 fail-fast）。
+
+用法：
+  python doctor_pipeline.py --run-dir run/20261231 --from-web
+  python doctor_pipeline.py --run-dir run/20261231 --sources sources.json --steps prefilter,check,diagnose,fix,report
+  python doctor_pipeline.py --run-dir run/x --from-web --dry-run
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ALL_STEPS = ("probe", "prefilter", "check", "diagnose", "fix", "writeback", "report")
+
+
+def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
+    """返回 [{"step","script","args","out"}] 的执行计划（纯函数，不触盘不触网）。"""
+    o = dict(opts or {})
+    rd = os.path.abspath(run_dir)
+    p = lambda name: os.path.join(rd, name)  # noqa: E731
+    plan = []
+
+    common = []
+    if o.get("config"):
+        common += ["--config", o["config"]]
+    if o.get("keyword"):
+        common += ["--keyword", o["keyword"]]
+    if o.get("mcp_url"):
+        common += ["--mcp-url", o["mcp_url"]]
+    if o.get("mcp_token"):
+        common += ["--mcp-token", o["mcp_token"]]
+    if o.get("web_url"):
+        common += ["--web-url", o["web_url"]]
+
+    for st in steps:
+        if st == "probe":
+            args = ["--config", o["config"]] if o.get("config") else []
+            for k, flag in (("mcp_url", "--mcp-url"), ("mcp_token", "--mcp-token"), ("web_url", "--web-url")):
+                if o.get(k):
+                    args += [flag, o[k]]
+            plan.append({"step": st, "script": "doctor_probe.py", "args": args, "out": ""})
+        elif st == "prefilter":
+            args = (["--from-web"] if from_web and not sources else ["--in", sources]) \
+                + ["--out", p("prefilter.json"), "--lint-out", p("lint.json")] + common
+            plan.append({"step": st, "script": "doctor_prefilter.py", "args": args, "out": p("prefilter.json")})
+        elif st == "check":
+            args = ["--in", p("prefilter.json"), "--lint-in", p("lint.json"),
+                    "--out", p("check_result.json")] + common
+            if o.get("batch_size"):
+                args += ["--batch-size", str(o["batch_size"])]
+            plan.append({"step": st, "script": "doctor_check.py", "args": args, "out": p("check_result.json")})
+        elif st == "diagnose":
+            args = ["--in", p("check_result.json"), "--out", p("diagnose.json")] + common
+            if o.get("diagnose_limit"):
+                args += ["--limit", str(o["diagnose_limit"])]
+            plan.append({"step": st, "script": "doctor_diagnose.py", "args": args, "out": p("diagnose.json")})
+        elif st == "fix":
+            src_args = ["--from-web"] if from_web else ["--sources", sources]
+            args = ["--in", p("diagnose.json")] + src_args + ["--out", p("fix_result.json")] + common
+            if o.get("max_rounds"):
+                args += ["--max-rounds", str(o["max_rounds"])]
+            if o.get("fix_explore"):
+                args += ["--fix-explore"]
+            if o.get("only_rules"):
+                args += ["--only-rules", o["only_rules"]]
+            if o.get("fix_dry_run"):
+                args += ["--dry-run"]
+            plan.append({"step": st, "script": "doctor_fix.py", "args": args, "out": p("fix_result.json")})
+        elif st == "writeback":
+            args = ["--fix", p("fix_result.json"), "--check", p("check_result.json"),
+                    "--out", p("writeback.json")] + common
+            if o.get("baseline"):
+                args += ["--baseline", o["baseline"]]
+            if o.get("delete_failed"):
+                args += ["--delete-failed"]
+                if o.get("apply"):
+                    args += ["--apply"]
+            plan.append({"step": st, "script": "doctor_writeback.py", "args": args, "out": p("writeback.json")})
+        elif st == "report":
+            args = ["--prefilter", p("prefilter.json"), "--check", p("check_result.json"),
+                    "--diagnose", p("diagnose.json"), "--fix", p("fix_result.json"),
+                    "--out", p("report.json"), "--md", p("report.md")]
+            plan.append({"step": st, "script": "doctor_report.py", "args": args, "out": p("report.json")})
+        else:
+            raise ValueError("未知步骤: %s" % st)
+    return plan
+
+
+def main():
+    p = argparse.ArgumentParser(description="六步闭环一键编排")
+    p.add_argument("--run-dir", required=True, help="本次运行的产物目录（自动创建）")
+    p.add_argument("--steps", default="all", help="逗号分隔的步骤；all 表示全部七步")
+    p.add_argument("--sources", default="", help="本地书源集合 JSON 路径（与 --from-web 二选一）")
+    p.add_argument("--from-web", action="store_true", help="书源集合从手机端 Web 全量读取")
+    p.add_argument("--config", default=None)
+    p.add_argument("--keyword", default=None)
+    p.add_argument("--mcp-url", default=None)
+    p.add_argument("--mcp-token", default=None)
+    p.add_argument("--web-url", default=None)
+    p.add_argument("--batch-size", type=int, default=None)
+    p.add_argument("--max-rounds", type=int, default=None)
+    p.add_argument("--diagnose-limit", type=int, default=None)
+    p.add_argument("--baseline", default="", help="批检前书源快照 JSON（回写时恢复用户态并对照）")
+    p.add_argument("--fix-explore", action="store_true")
+    p.add_argument("--only-rules", default="")
+    p.add_argument("--fix-dry-run", action="store_true")
+    p.add_argument("--delete-failed", action="store_true", help="写回阶段允许产出/执行删除失效源（仍受 --apply 门控）")
+    p.add_argument("--apply", action="store_true", help="与 --delete-failed 同时给出才真正执行删除")
+    p.add_argument("--dry-run", action="store_true", help="只打印执行计划，不实际运行")
+    args = p.parse_args()
+
+    steps = ALL_STEPS if args.steps.strip() == "all" else tuple(
+        s.strip() for s in args.steps.split(",") if s.strip())
+    if not args.sources and not args.from_web and any(s in steps for s in ("prefilter", "fix")):
+        raise SystemExit("需指定 --sources <书源.json> 或 --from-web")
+    opts = {k: getattr(args, k) for k in (
+        "config", "keyword", "mcp_url", "mcp_token", "web_url", "batch_size", "max_rounds",
+        "diagnose_limit", "baseline", "only_rules") if getattr(args, k)}
+    opts.update({"fix_explore": args.fix_explore, "fix_dry_run": args.fix_dry_run,
+                 "delete_failed": args.delete_failed, "apply": args.apply})
+    plan = build_plan(args.run_dir, steps, args.sources, args.from_web, opts)
+    os.makedirs(args.run_dir, exist_ok=True)
+    with open(os.path.join(args.run_dir, "plan.json"), "w", encoding="utf-8") as f:
+        json.dump({"run_dir": os.path.abspath(args.run_dir), "steps": list(steps),
+                   "from_web": bool(args.from_web), "plan": plan}, f, ensure_ascii=False, indent=1)
+    if args.dry_run:
+        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        return 0
+    for i, item in enumerate(plan, 1):
+        script = os.path.join(HERE, item["script"])
+        cmd = [sys.executable, script] + item["args"]
+        print("\n>>> [%d/%d] %s: %s" % (i, len(plan), item["step"], " ".join(cmd)), flush=True)
+        rc = subprocess.call(cmd, cwd=HERE)
+        if rc != 0:
+            print("PIPELINE_STOP step=%s exit=%d" % (item["step"], rc), flush=True)
+            return rc
+    print("PIPELINE_DONE steps=%d run_dir=%s" % (len(plan), os.path.abspath(args.run_dir)), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

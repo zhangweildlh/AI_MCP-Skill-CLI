@@ -6,17 +6,18 @@
   --from-web                经 Web 服务实时批量获取手机端全部书源
 
 输出 prefilter.json：
-  DEAD_SITE        网络不可达（404/410/连接失败）→ 失效，站点侧不可修
+  DEAD_SITE        网络不可达（404/410 或连接失败）→ 失效，站点侧不可修
   STRUCT_INVALID   规则/JS/正则静态校验存在 error → 失效，可自动精修
   NEED_CHECK       结构与连通性正常 → 进入真机五链路校验
-  DUPLICATE        主键重复（按 bookSourceUrl 去重时保留项）→ 标记不单独计入
+  SKIPPED_PRIVATE  私网/回环/元数据地址，按合规红线不抓取
+另附每条源的 waf_suspected（命中挑战页标记）与 charset_hint（GBK 等编码提示），
+它们不改变分类，供精修 S1 与人工诊断参考。连通性按 host 去重探测，避免同域重复请求。
 
 用法：
   python doctor_prefilter.py --in sources.json --out prefilter.json --lint-out lint.json
   python doctor_prefilter.py --from-web --out prefilter.json
 """
 import argparse
-import json
 import os
 import sys
 from collections import Counter
@@ -24,8 +25,31 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor_common import (LegadoWeb, dump_json, ensure_services, load_config, load_json,  # noqa: E402
-                           note, probe_url)
+                           note, probe_url_ex)
 from doctor_lint import lint_source  # noqa: E402
+
+
+def host_key(url):
+    """按 host 归并（同域只探测一次）。"""
+    u = str(url or "").strip()
+    for prefix in ("https://", "http://"):
+        if u.startswith(prefix):
+            rest = u[len(prefix):]
+            return prefix + rest.split("/")[0]
+    return u.split("/")[0]
+
+
+def classify(item, probe):
+    """把连通性探测结果折算成预筛分类（纯函数）。"""
+    st = probe or {}
+    code = st.get("code")
+    if st.get("status") == "SKIPPED_PRIVATE_ADDRESS":
+        return "SKIPPED_PRIVATE", "私网/回环/链路本地/云元数据地址，按合规红线不发起抓取"
+    if code in (404, 410) or code is None:
+        return "DEAD_SITE", st.get("status", "CONN_FAIL")
+    if item.get("lint_errors"):
+        return "STRUCT_INVALID", "静态校验错误 %d 项" % len(item["lint_errors"])
+    return "NEED_CHECK", ""
 
 
 def main():
@@ -71,43 +95,51 @@ def main():
     for s in unique:
         errors, warnings = lint_source(s)
         u = str(s.get("bookSourceUrl") or "").strip()
-        lint_items.append({"url": u, "errors": errors, "warnings": warnings})
-        items.append({"url": u, "source": s, "lint_errors": errors, "lint_warnings": warnings})
+        lint_items.append({"url": u, "errors": errors, "warnings": warnings,
+                           "blocking": bool(errors)})
+        items.append({"url": u, "lint_errors": errors, "lint_warnings": warnings})
     if args.lint_out:
         dump_json({"total": len(lint_items), "items": lint_items}, args.lint_out)
 
-    # 连通性预筛
-    urls = [x["url"] for x in items]
-    conn = {}
-    with ThreadPoolExecutor(max_workers=max(1, cfg["connect_workers"])) as ex:
-        futs = {ex.submit(probe_url, u, cfg["connect_timeout"]): u for u in urls}
-        for i, f in enumerate(as_completed(futs), 1):
-            u, st, code = f.result()
-            conn[u] = {"status": st, "code": code}
-            if i % 200 == 0 or i == len(futs):
-                note("PROBE %d/%d" % (i, len(futs)))
-
+    # 连通性预筛：按 host 去重
+    hosts = {}
     for x in items:
-        st = conn.get(x["url"], {})
-        code = st.get("code")
-        if st.get("status") == "SKIPPED_PRIVATE_ADDRESS":
-            x["class"] = "SKIPPED_PRIVATE"
-            x["reason"] = "私网/回环/链路本地/云元数据地址，按合规红线不发起抓取"
-        elif code in (404, 410) or code is None:
-            x["class"] = "DEAD_SITE"
-            x["reason"] = st.get("status", "CONN_FAIL")
-        elif x["lint_errors"]:
-            x["class"] = "STRUCT_INVALID"
-            x["reason"] = "静态校验错误 %d 项" % len(x["lint_errors"])
-        else:
-            x["class"] = "NEED_CHECK"
-            x["reason"] = ""
-        x.pop("source", None)
+        hosts.setdefault(host_key(x["url"]), x["url"])
+    host_res = {}
+    with ThreadPoolExecutor(max_workers=max(1, cfg["connect_workers"])) as ex:
+        futs = {ex.submit(probe_url_ex, url, cfg["connect_timeout"]): h for h, url in hosts.items()}
+        for i, f in enumerate(as_completed(futs), 1):
+            h = futs[f]
+            try:
+                host_res[h] = f.result()
+            except Exception as e:
+                host_res[h] = {"status": "CONN_FAIL_" + type(e).__name__, "code": None,
+                               "waf_marker": None, "charset_hint": ""}
+            if i % 200 == 0 or i == len(futs):
+                note("PROBE %d/%d (hosts=%d)" % (i, len(futs), len(hosts)))
+
+    conn = {}
+    for x in items:
+        h = host_key(x["url"])
+        res = host_res.get(h, {})
+        x["host"] = h
+        x["waf_suspected"] = bool(res.get("waf_marker"))
+        x["waf_marker"] = res.get("waf_marker") or ""
+        x["charset_hint"] = res.get("charset_hint") or ""
+        cls, reason = classify(x, res)
+        x["class"] = cls
+        x["reason"] = reason
+        conn[x["url"]] = res
+
     dump_json({"input_total": len(sources), "unique_total": len(unique), "duplicate": dup,
                "connectivity": conn,
+               "host_probe_count": len(hosts),
                "class_dist": dict(Counter(x["class"] for x in items)),
+               "waf_suspected": sum(1 for x in items if x["waf_suspected"]),
+               "charset_hint_dist": dict(Counter(x["charset_hint"] for x in items if x["charset_hint"])),
                "items": items}, args.out)
-    note("PREFILTER_DONE %s" % dict(Counter(x["class"] for x in items)))
+    note("PREFILTER_DONE %s waf=%d" % (dict(Counter(x["class"] for x in items)),
+                                        sum(1 for x in items if x["waf_suspected"])))
 
 
 if __name__ == "__main__":
