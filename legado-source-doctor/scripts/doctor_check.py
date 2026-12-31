@@ -124,6 +124,30 @@ def build_rows(items, bad, good, timed, lint_map):
     return rows
 
 
+def replay_ckpt(lines):
+    """从断点 JSONL 记录重建已完成批次结果（bad/good/timed/done），供 --resume 续跑使用。
+
+    续跑必须回放历史批次，否则已校验过的源会因结果集为空被误判为 UNJUDGED。
+    """
+    bad, good, timed, done = {}, [], [], set()
+    for ln in lines:
+        ln = (ln or "").strip()
+        if not ln:
+            continue
+        try:
+            rec = json.loads(ln)
+        except Exception:
+            continue
+        urls = rec.get("batch_urls") or []
+        done.update(urls)
+        done.update(rec.get("missing") or [])
+        bad.update(rec.get("bad") or {})
+        good.extend(rec.get("good") or [])
+        if rec.get("timed_out"):
+            timed.extend(urls)
+    return {"bad": bad, "good": good, "timed": timed, "done": done}
+
+
 def main():
     p = argparse.ArgumentParser(description="真机五链路批量校验")
     p.add_argument("--in", dest="inp", required=True, help="prefilter.json 或书源集合 JSON")
@@ -161,17 +185,15 @@ def main():
     note("CHECK_TARGETS %d (prefilter total %d)" % (len(targets), len(items)))
 
     ckpt = args.out + ".jsonl"
-    done = set()
+    resume = {"bad": {}, "good": [], "timed": [], "done": set()}
     if args.resume and os.path.exists(ckpt):
         with open(ckpt, encoding="utf-8") as f:
-            for ln in f:
-                try:
-                    done.update(json.loads(ln).get("batch_urls", []))
-                except Exception:
-                    pass
-    todo = [u for u in targets if u not in done]
-    m = LegadoMCP(cfg)
-    bad, good, timed, stats = {}, [], [], []
+            resume = replay_ckpt(f)
+        note("RESUME done=%d bad=%d good=%d timed=%d" % (
+            len(resume["done"]), len(resume["bad"]), len(resume["good"]), len(resume["timed"])))
+    todo = [u for u in targets if u not in resume["done"]]
+    bad, good, timed, stats = dict(resume["bad"]), list(resume["good"]), list(resume["timed"]), []
+    m = LegadoMCP(cfg) if todo else None
     t0 = time.time()
     batches = [todo[i:i + cfg["batch_size"]] for i in range(0, len(todo), cfg["batch_size"])]
     for idx, batch in enumerate(batches, 1):

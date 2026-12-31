@@ -21,7 +21,7 @@ from doctor_common import (build_payload, copy_path, detect_waf, host_of_url,  #
                            is_blocked_host, judge_source_status, probe_services, probe_url,
                            set_path, sniff_charset, state_diff)
 from doctor_lint import lint_source  # noqa: E402
-from doctor_check import build_rows, links_from_reason, parse_summary  # noqa: E402
+from doctor_check import build_rows, links_from_reason, parse_summary, replay_ckpt  # noqa: E402
 from doctor_diagnose import classify_error, diagnose  # noqa: E402
 from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_s1, build_candidates,  # noqa: E402
                         materialize, verify_ok)
@@ -487,6 +487,31 @@ def t_fix_candidates_localized():
                                  "error_detail": "语法错误",
                                  "source_line": "var z = Math.floor(/100);"})
     assert any(t.startswith("R3") for t, _ in c3), c3
+
+
+@case("批检续跑：从 JSONL 断点回放已完成的 bad/good/timed/missing")
+def t_check_resume_replay():
+    lines = [
+        json.dumps({"batch_urls": ["https://a.com", "https://b.com"],
+                    "bad": {"https://a.com": "搜索失效"}, "good": ["https://b.com"],
+                    "timed_out": False, "missing": ["https://m.com"]}),
+        "",
+        json.dumps({"batch_urls": ["https://c.com"], "bad": {}, "good": [], "timed_out": True}),
+    ]
+    st = replay_ckpt(lines)
+    assert st["bad"] == {"https://a.com": "搜索失效"} and st["good"] == ["https://b.com"], st
+    assert st["timed"] == ["https://c.com"], st
+    assert st["done"] == {"https://a.com", "https://b.com", "https://c.com", "https://m.com"}, st
+    rows = build_rows([{"url": "https://a.com", "class": "NEED_CHECK"},
+                       {"url": "https://b.com", "class": "NEED_CHECK"}],
+                      st["bad"], st["good"], st["timed"], {})
+    assert rows[0]["status"] == "INVALID" and rows[1]["status"] == "VALID", rows
+
+
+@case("批检续跑：从 JSONL 断点重建已完成的 bad/good/timed")
+def t_check_resume_replay_legacy():
+    st = replay_ckpt([])
+    assert st == {"bad": {}, "good": [], "timed": [], "done": set()}, st
 
 
 def main():
