@@ -78,11 +78,11 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 - **已裁断的「必要且高价值」例外（须显式注明，不得泛化）**：
   - `ima_api.cjs`（来自 `ima-skills`）：该技能以 `ima_api.cjs` 为**唯一 HTTP 客户端**，并无更高层的「import_doc 命令」可委派；且长 Markdown 正文走 CLI 位置参数会触长度上限，`require()` 模块导出为唯一可行路径。故本技能经 `require(ima_api.cjs)`（pipeline.js）与 `spawnSync` 子进程（state.js）调用，属无法经主 `SKILL.md` 工序绕开的必要集成点。
   - `resolve_midlink.js` 直连 CDP `/json` 端点：仅复用调试浏览器已开放的**通用 DevTools 协议**，不依赖 `chrome-devtools` 的 MCP / 代码，不算越权其实现；浏览器的探查与拉起仍由 Agent 编排交 `chrome-devtools`。
-  - **有头检索受控例外（B 兜底路径）**：仅当 A 主检索路径触发用户裁定的**唯一三条可机读触发条件**之一时方启用，逐条为：
+  - **有头检索受控例外（B 兜底路径）**：仅当默认检索路径（新入口 `www.sogou.com/iweixin`，纯 HTTP、无需 Cookie）触发用户裁定的**唯一三条可机读触发条件**之一时方启用，逐条为：
     - **信号一**：`wechat-article-search/scripts/search_wechat.js` 退出码 1 且 stderr 含 `ANTI_SPIDER`；
     - **信号二**：同一会话内连续 ≥2 个关键词命中 `ANTI_SPIDER`（F4a 会话级反爬熔断）；
     - **信号三**：`check-deps.js --cookie-file <文件> --json` 返回 `cookie.ok=false`，且经有头浏览器刷新 Cookie 后复检仍被拦。
-    三条信号分别以退出码 / stderr 标记 / `--json` 结构化字段判定（见「检索执行规则」退出码判据表与会话级反爬熔断）；`total=0` 仅表示服务端零收录、不构成反爬信号，**不得以结果 `total` 等模糊字段兜底**。**除此之外一律走 A 主检索路径**；**IP 维封锁（出口 IP 已被风控标记）一律跳过、交循环定时续跑守护**，不启用 B 兜底（有头重试同样会被拦，纯耗配额）。由 Agent 经 `chrome-devtools` 主 `SKILL.md` 在有头窗口取渲染后 `outerHTML`，**复用 `wechat-article-search` 导出的解析函数（不重写解析器）**，产出与 A 路径同构的检索结果 JSON 交 `pipeline.js --search` 消费。此例外仅限 B 兜底检索，不泛化到正文抓取或入库环节。
+    三条信号分别以退出码 / stderr 标记 / `--json` 结构化字段判定（见「检索执行规则」退出码判据表与会话级反爬熔断）；`total=0` 仅表示服务端零收录、不构成反爬信号，**不得以结果 `total` 等模糊字段兜底**。**除此之外一律走默认新入口检索路径（`search_wechat.js` 自动优先 `www.sogou.com/iweixin`、不可用时才回退旧入口）**；**IP 维封锁（出口 IP 已被风控标记）一律跳过、交循环定时续跑守护**，不启用 B 兜底（有头重试同样会被拦，纯耗配额）。由 Agent 经 `chrome-devtools` 主 `SKILL.md` 在有头窗口取渲染后 `outerHTML`，**复用 `wechat-article-search` 导出的解析函数（不重写解析器）**，产出与 A 路径同构的检索结果 JSON 交 `pipeline.js --search` 消费。此例外仅限 B 兜底检索，不泛化到正文抓取或入库环节。
 
 ### 五、统一优雅的 Agent 编排调用风格
 
@@ -146,14 +146,15 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 > **硬依赖（缺失即阻断本轮，见「缺失处置」）**：第 1、2 项。
 > **第 3 级有头采集依赖（统一契约，缺失则正文采集不可执行）**：第 3 项 `chrome-devtools` 是 **Agent 编排层**唯一正文采集下游技能，**本技能代码不自动调用**；`--search` 对每篇候选落盘 `pending_fetch/<card>__<key>.md` 后，由 Agent 经读其 `SKILL.md` 在有头实例内取回正文。第 4 项 `web-search/firecrawl` 为**已移除的 2 级链路**，本技能不再探测、不再委派。下游技能缺失则相关篇目停留在 `pending_fetch` 待下一轮续跑守护。
 > **chrome-devtools 依赖口径（A/B 双路径，须分情况判定）**：`chrome-devtools` 不再一律按「可选依赖」处理——
-> - **A 主检索路径**：为可选降级项，缺失不阻断，检索可无 Cookie 降级运行，但无 Cookie / 残缺 Cookie 极易触发 `ANTI_SPIDER`（见 E3）；**严禁把「2 级兜底」当作降级路径——2 级已随统一第 3 级移除**；
-> - **B 有头兜底路径**：为**条件硬依赖**，须先经 `node scripts/check-deps.js --require-headed` 门控通过（确认有头浏览器可拉起、CDP 端口可达）方可进入 3 级正文抽取；门控不通过则禁止进入 3 级，相关篇目停留 `pending_fetch` 待下一轮。
+> - **检索（新入口 `www.sogou.com/iweixin`）**：纯 HTTP、**无需 Cookie、无需 chrome-devtools**；`check-deps.js` 的浏览器探测仅作记录、不阻断检索。旧入口 `weixin.sogou.com/weixin` 已 302 下线（2026-12-31 实测），**不得以旧入口空页判「出口 IP 封锁」**；
+> - **第 3 级正文采集**：为**条件硬依赖**，须先经 `node scripts/check-deps.js --require-headed` 门控通过（确认有头浏览器可拉起、CDP 端口可达）方可进入 3 级正文抽取；门控不通过则禁止进入 3 级，相关篇目停留 `pending_fetch` 待下一轮。
+> - **Cookie**：仅回退旧入口或命中 `ANTI_SPIDER` 时按需提取（E3 三键预检）；除此外检索无需 Cookie。**严禁把「2 级兜底」当作降级路径——2 级已随统一第 3 级移除**。
 
 1. `wechat-article-search`：基址下 `wechat-article-search/` 目录存在且含 `SKILL.md`，并确认其 `scripts/` 子目录下存在 `search_wechat.js` 与 `get_sogou_cookie.js`（优先 `-c` 接口取 Cookie 与检索均依赖这两个脚本，缺失则检索 / 取 Cookie 将失败）。
 2. `ima-skills`：基址下 `ima-skills/` 目录存在且含 `SKILL.md`（正确标识为复数形式 ima-skills，不含单数形式的 ima-skill）。
 3. `chrome-devtools`（第 3 级正文采集唯一下游技能）：基址下 `chrome-devtools/` 目录存在且含 `SKILL.md`；须经 `check-deps.js --require-headed` 门控确认有头实例身份非 WorkBuddy Electron、CDP 端口可达，方可进入正文抽取。
 4. `web-search` / `firecrawl`（**已移除**）：统一第 3 级后不再需要 2 级无头兜底；`check-deps.js` 已删除其目录探测、`FIRECRAWL_API_KEY` 判定与 `soft.firecrawl` / `resolved.firecrawlUsable` 字段，本技能不再委派该下游。
-5. 探测浏览器自动化能力是否可用（chrome-devtools）：A 主检索路径下仅作记录、不作为阻断项；B 有头兜底路径下按上方「chrome-devtools 依赖口径」升级为条件硬依赖，须经 `check-deps.js --require-headed` 门控通过方可进入 3 级。
+5. 探测浏览器自动化能力是否可用（chrome-devtools）：检索走新入口纯 HTTP、无需浏览器，探测仅作记录、不作为阻断项；第 3 级正文采集按上方「chrome-devtools 依赖口径」为条件硬依赖，须经 `check-deps.js --require-headed` 门控通过方可进入 3 级。
 6. **ima 知识库连接器（ima-mcp）连通性探测（告警项，非阻断）**：确认 ima-mcp 已连接且已授权；若未连接/未授权，须显式告警并提示用户确认 ima-mcp 已连接后再继续「入库流程」，避免「前置依赖检查通过却运行中入库失败」。同时须将 `search_script_dir` 解析为 `<技能基址>/wechat-article-search/scripts` 并用于步骤 4 命令拼接。
 7. **ima 凭据可用性探测（告警项，非阻断）**：确认 ima 开放接口凭据（client_id / api_key）已配置且有效，按以下**优先级**解析，任一层存在即视为具备：
    - ① 环境变量 `IMA_CLIENT_ID` 与 `IMA_API_KEY`（**最优先**，用户级持久化或本次执行已注入，明文不落盘）；
@@ -163,30 +164,30 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 
 ### 前置：chrome-devtools 调试浏览器就绪（与 wechat-article-search 呼应）
 
-> 本技能的 Cookie 提取依赖 chrome-devtools 已就绪的调试浏览器（含站点登录态 / Cookie）。其**拉起、端口探查、端口探活等完整指令与流程由 `chrome-devtools` 技能 `SKILL.md` 规定并经 Agent 编排调用**，本技能不重复其细节、也**不自行读 `local-config.json` / 不自行拉起**（避免重复造轮子 + 陈旧配置误报）；A 主检索路径的「无 Cookie 降级」属 `wechat-article-search` 契约范畴，且不等同于已移除的 2 级兜底。本技能仅约定与 `chrome-devtools` 的**契约**：
+> 本技能的 Cookie 提取（仅回退旧入口或命中 `ANTI_SPIDER` 时按需）依赖 chrome-devtools 已就绪的调试浏览器（含站点登录态 / Cookie）。其**拉起、端口探查、端口探活等完整指令与流程由 `chrome-devtools` 技能 `SKILL.md` 规定并经 Agent 编排调用**，本技能不重复其细节、也**不自行读 `local-config.json` / 不自行拉起**（避免重复造轮子 + 陈旧配置误报）；检索默认走新入口 `www.sogou.com/iweixin`（纯 HTTP、无需 Cookie），属 `wechat-article-search` 契约范畴。本技能仅约定与 `chrome-devtools` 的**契约**：
 
 - **端口由 Agent 编排回传（务必显式注入，勿依赖缺省）**：调试浏览器端口探查与拉起经 Agent 编排调用 `chrome-devtools`（其 `start.cjs` 扫描 9222~9240 并回传真实端口，经 MCP 连接器拉起 360Chrome）。本技能仅按编排回传的 `SOGOU_CDP_PORT` 连接。**关键事实**：`9222` 是 WorkBuddy 自身 Electron 的调试端口（非本地调试浏览器），`resolve_midlink.js` 会主动拒绝 9222；真正的调试浏览器（360Chrome）通常落在 `9223` 或 9222~9240 区间内的其他高位端口。因此**必须显式 `export SOGOU_CDP_PORT=<编排回传的真实端口>`（例如 9223），切勿依赖缺省 9222**（否则会命中 WorkBuddy Electron 被拒绝，导致 Cookie / 直链解析全部失败）。`scripts/resolve_midlink.js --check` 仅做端口探活（探活对象须为编排回传的真实端口），**不得只读 `local-config.json` 的 `debugPort` 配置值即判定就绪**（配置值与实际监听可能不一致）。
-- 未就绪时记为告警 `browser_unavailable`，A 主检索路径可无 Cookie 降级但在四栏清单标注「第 3 级有头浏览器不可用」，且**禁止进入第 3 级正文抽取**（相关篇目停留 `pending_fetch` 待下一轮续跑）；具体拉起步骤见 `chrome-devtools` 技能 `SKILL.md`，由 Agent 编排执行。
-- Cookie 提取后置 `-c` 传给 `search_wechat.js`；两段式取法与 ANTI_SPIDER 即停试策略见「检索执行规则」。
-- **E3（Cookie 完整性预检，建议在每轮检索前执行）**：`get_sogou_cookie.js` 取到的 Cookie 必须同时含 `SNUID`、`SUV`（搜狗会话级访客标识）与 `SUID`（或其在 `.sogou.com` 域的别名 `cuid`）；**三者任一缺失即属残缺 Cookie，检索必然命中反爬（ANTI_SPIDER）**。请在提取后将 Cookie 暂存为文件，并先跑 `node scripts/check-deps.js --cookie-file <cookie文件>` 确认 `cookie.ok=true`（判据与 `search_wechat.js` / `get_sogou_cookie.js` 完全一致：`SNUID + (SUID|cuid) + SUV`）；若 `ok=false` 须回到 `chrome-devtools` 让调试浏览器**先完整加载 `www.sogou.com` 主域、再访问微信搜索页**后重新提取，切勿带残缺 Cookie 直接检索。该预检为附加式、非阻断，仅用于早于运行期暴露问题。**注意**：`cookie.ok=true` 仅证明键名齐全，不证明服务端会话仍有效；携完整三键 Cookie 仍命中 `ANTI_SPIDER` 时，须交叉验证：**先看新入口** `www.sogou.com/iweixin?tab=weixin_vertical&query=<词>`（HTTP 200 且页面含 `<article class="result-card">` 即说明未被封锁，应改走新入口）；**严禁**再以 `weixin.sogou.com/weixin` 页面空白作为「出口 IP 封锁」判据——该旧入口已 302 下线、恒为空文档（2026-12-31 实测），曾致两轮 `antispider_partial` 假报。仅当新入口亦无结果（或非 200）时，方可判出口 IP / 会话维封锁并停止硬试（见「断点续跑与续跑守护」）。
-- **E2（调试浏览器跨轮次死亡，韧性提示）**：调试浏览器进程可能因资源回收 / 崩溃在轮次间死亡；`check-deps.js` 的 `cdpReachable` 会实时探活捕获「端口不可达」。建议**每轮检索前重跑 `node scripts/check-deps.js`** 先确认 `cdpReachable=true`，不可达则先经 Agent 编排调用 `chrome-devtools` 重新拉起调试浏览器并回传 `SOGOU_CDP_PORT` 再继续；浏览器不可用时应按前述「免 Cookie 降级」处理，切勿带无效端口强行解析。
+- 未就绪时记为告警 `browser_unavailable`（检索走新入口纯 HTTP，不受影响），在四栏清单标注「第 3 级有头浏览器不可用」，且**禁止进入第 3 级正文抽取**（相关篇目停留 `pending_fetch` 待下一轮续跑）；具体拉起步骤见 `chrome-devtools` 技能 `SKILL.md`，由 Agent 编排执行。
+- Cookie 仅在回退旧入口 / 命中 `ANTI_SPIDER` 时按需提取后置 `-c` 传给 `search_wechat.js`（新入口检索无需 Cookie，`-c` 为可选参数）；两段式取法与 ANTI_SPIDER 即停试策略见「检索执行规则」。
+- **E3（Cookie 完整性预检，仅回退旧入口 / 命中 `ANTI_SPIDER` 按需提取时执行）**：`get_sogou_cookie.js` 取到的 Cookie 必须同时含 `SNUID`、`SUV`（搜狗会话级访客标识）与 `SUID`（或其在 `.sogou.com` 域的别名 `cuid`）；**三者任一缺失即属残缺 Cookie，回退旧入口检索时易命中反爬（ANTI_SPIDER）**。请在提取后将 Cookie 暂存为文件，并先跑 `node scripts/check-deps.js --cookie-file <cookie文件>` 确认 `cookie.ok=true`（判据与 `search_wechat.js` / `get_sogou_cookie.js` 完全一致：`SNUID + (SUID|cuid) + SUV`）；若 `ok=false` 须回到 `chrome-devtools` 让调试浏览器**先完整加载 `www.sogou.com` 主域、再访问微信搜索页**后重新提取，切勿带残缺 Cookie 直接检索。该预检为附加式、非阻断，仅用于早于运行期暴露问题。**注意**：`cookie.ok=true` 仅证明键名齐全，不证明服务端会话仍有效；携完整三键 Cookie 仍命中 `ANTI_SPIDER` 时，须交叉验证：**先看新入口** `www.sogou.com/iweixin?tab=weixin_vertical&query=<词>`（HTTP 200 且页面含 `<article class="result-card">` 即说明未被封锁，应改走新入口）；**严禁**再以 `weixin.sogou.com/weixin` 页面空白作为「出口 IP 封锁」判据——该旧入口已 302 下线、恒为空文档（2026-12-31 实测），曾致两轮 `antispider_partial` 假报。仅当新入口亦无结果（或非 200）时，方可判出口 IP / 会话维封锁并停止硬试（见「断点续跑与续跑守护」）。
+- **E2（调试浏览器跨轮次死亡，韧性提示）**：调试浏览器进程可能因资源回收 / 崩溃在轮次间死亡；`check-deps.js` 的 `cdpReachable` 会实时探活捕获「端口不可达」。建议**每轮检索前重跑 `node scripts/check-deps.js`** 先确认 `cdpReachable=true`，不可达则先经 Agent 编排调用 `chrome-devtools` 重新拉起调试浏览器并回传 `SOGOU_CDP_PORT` 再继续；新入口检索无需浏览器；仅第 3 级正文采集与回退旧入口取 Cookie 依赖浏览器，切勿带无效端口强行解析。
 
 ### 缺失处置
 
-8. 第 1、2 项（硬依赖）缺失时，**先用第 3 条回退基址对缺失项重探一次**，确属缺失则立即停止后续全部操作，输出缺失项清单（须附实际探测到的基址路径，便于核对是否命中虚拟化 HOME），并询问用户是否授权立即安装。未获得明确授权前，禁止自行安装，也禁止继续本轮执行。第 3 项缺失时不阻断 A 主检索路径，但**禁止进入第 3 级正文抽取**，相关篇目停留 `pending_fetch` 待下一轮续跑守护；第 4 项已移除，不再探测、不再降级。
+8. 第 1、2 项（硬依赖）缺失时，**先用第 3 条回退基址对缺失项重探一次**，确属缺失则立即停止后续全部操作，输出缺失项清单（须附实际探测到的基址路径，便于核对是否命中虚拟化 HOME），并询问用户是否授权立即安装。未获得明确授权前，禁止自行安装，也禁止继续本轮执行。第 3 项缺失时不阻断检索（新入口纯 HTTP），但**禁止进入第 3 级正文抽取**，相关篇目停留 `pending_fetch` 待下一轮续跑守护；第 4 项已移除，不再探测、不再降级。
 
 > **代码级强制入口**：上述依赖判定已由 `scripts/check-deps.js` 固化为确定性核查（复用 `resolve_midlink.js` 的 CDP 端口探活与 `state.js` 的 `locateImaApi`），本技能执行检索 / 入库前应先运行 `node scripts/check-deps.js`；硬依赖缺失其退出码为 1，软依赖缺失仅告警并附文档回退。切勿只依赖本散文逐条人工核对。
 
 ## 工作流
 
-1. 执行「前置依赖检查」（`node scripts/check-deps.js`）：第 1、2 项（硬依赖）齐全方可继续，否则终止本轮；第 3 项按「条件硬依赖」门控（仅约束第 3 级正文抽取，不阻断 A 主检索路径），第 4 项已移除、不再探测。
+1. 执行「前置依赖检查」（`node scripts/check-deps.js`）：第 1、2 项（硬依赖）齐全方可继续，否则终止本轮；第 3 项按「条件硬依赖」门控（仅约束第 3 级正文抽取，不阻断检索），第 4 项已移除、不再探测。
 2. 读取 `[workspace]` 根目录下的每卡进度文件 `_progress_<card>.json`（A/B/C 各一份）。文件不存在时按「进度文件模板」创建；文件损坏或字段缺失时，按模板重建并将该任务卡的上次运行日期置空、轮转序号置 0。
    2.1 读取项目级记忆文件：检查 `[workspace]/.workbuddy/memory/` 目录，读取其中最新的记忆文件（按文件名时间排序取最新者；若目录不存在或为空，则跳过本次校验，不视为异常）。对读取到的记忆文件执行以下校验：
    - 检查上次运行的任务卡与本次是否一致，若一致则核对上次运行的入库数量与本次是否可衔接（避免同一轮重复入库）；
    - 检查上次运行遗留的临时文件清单，若工区根目录中存在除 `_progress_*.json` 和 `.workbuddy/` 以外的文件，则判定为上次清扫未完成，记录告警并在本轮收尾清扫时一并彻底清除；
    - 若记忆文件中记录了上次未完成的任务卡或限流状态，与进度文件中的对应字段交叉核对，不一致时以进度文件为准并记录差异。
 3. 按「任务卡轮转规则」确定本轮执行的任务卡、目标子目录与关键词簇。
-4. 对 `[keywords]` 中的每个关键词串行执行检索（优先 `-c` 接口，见「检索执行规则」，**提取与检索须两段式、禁止 `&&` 串联**），捕获检索脚本的退出码与标准错误，按「退出码 / `ANTI_SPIDER` 判据表」分流：退出码 2 立即中止本轮并报告；退出码 1 + 含 `ANTI_SPIDER` 立即终止该关键词本轮（仅记 1 次尝试，不累加 attempts）并据会话级熔断规则判断是否整体终止；退出码 1 无 `ANTI_SPIDER`（网络故障）按限流退避并累加 attempts；退出码 0 且 `total:0` 标记「服务端零收录」并继续下一关键词（不累加 attempts）。每次检索后等待 `[cool_down_seconds]` 秒。对 `url_resolved=true` 的结果直接保留；对 `url_resolved=false` 的结果（搜狗中转链接）**不立即丢弃**，纳入「抓取降级链」由一级 / 二级尝试打开中转链接解析真实内容，最终以「完整性闸门」判定是否入库——取到完整正文则入库，取不到则标记失败并继续，禁止静默丢弃。
+4. 对 `[keywords]` 中的每个关键词串行执行检索（新入口默认免 Cookie、`-c` 为可选，见「检索执行规则」；**若需提取 Cookie，提取与检索须两段式、禁止 `&&` 串联**），捕获检索脚本的退出码与标准错误，按「退出码 / `ANTI_SPIDER` 判据表」分流：退出码 2 立即中止本轮并报告；退出码 1 + 含 `ANTI_SPIDER` 立即终止该关键词本轮（仅记 1 次尝试，不累加 attempts）并据会话级熔断规则判断是否整体终止；退出码 1 无 `ANTI_SPIDER`（网络故障）按限流退避并累加 attempts；退出码 0 且 `total:0` 标记「服务端零收录」并继续下一关键词（不累加 attempts）。每次检索后等待 `[cool_down_seconds]` 秒。对 `url_resolved=true` 的结果直接保留；对 `url_resolved=false` 的结果（搜狗中转链接）**不立即丢弃**，纳入「抓取降级链」由 0 级 `resolve_midlink.js` 解析中转链接为 mp 直链（仅复用有头实例 CDP 端点），最终以「完整性闸门」判定是否入库——取到完整正文则入库，取不到则标记失败并继续，禁止静默丢弃。
 5. 对检索结果按标题去重，再按「过滤规则」剔除中标类、开工类、招商类、广告类文章，命中即丢弃且不抓取。
 6. 按「抓取降级链」逐篇抓取正文，抓取结果落盘为 Markdown 文件，文件名等于文章标题（替换文件系统非法字符）。每份 Markdown 文件必须在正文前写入元数据头，依次包含：来源公众号、发布时间、作者、原文直链、采集日期，随后为正文。**元数据头格式锁定为下列内联形态，严禁改用 YAML front-matter**（`---` / `title: "…"`）——服务端会把正文首个元数据行当作标题，front-matter 会整块泄漏进条目标题（实测历史条目 5/11 出现 `title: "…` 污染，叠加服务端 30 字符截断后既不可读又导致去重失配）。文件内容格式如下：
    ```
@@ -334,7 +335,7 @@ allowed-tools: Bash Read Write Edit WebFetch Skill ToolSearch DeferExecuteTool
 
 > 检索与 Cookie 提取的**完整命令、两段式（`&&` 短路禁止）约束、Cookie 完备性校验、免 Cookie 回退**等步骤由 `wechat-article-search` 技能 `SKILL.md` 规定，本技能不重复其指令与流程（避免冗余复述第三方技能内部步骤，见「下级路由」）。本技能仅规定与 `wechat-article-search` 的**契约**：
 
-- **优先 `-c` 接口（Cookie 绕过会话维反爬）**：检索脚本目录 `[search_script_dir]` 来自 `wechat-article-search/scripts`；Cookie 经其 `get_sogou_cookie.js` 取得后按需以 `-c` 传入 `search_wechat.js`。Cookie 仅缓解**会话维**反爬（antispider 验证码拦截），是本技能与 wechat-article-search 契约的优先路径；`chrome-devtools` 未就绪 / 未取得 Cookie 时转免 Cookie 降级检索。Cookie 为会话级凭据，禁止写入进度文件或日志、禁止回显明文。
+- **默认免 Cookie，`-c` 为可选（仅回退旧入口或命中 ANTI_SPIDER 时按需）**：检索脚本目录 `[search_script_dir]` 来自 `wechat-article-search/scripts`；`search_wechat.js` 默认优先新入口 `www.sogou.com/iweixin`（纯 HTTP 直接返回结果，**无需 Cookie**）。仅当新入口不可用回退旧入口、或命中 `ANTI_SPIDER` 时，才经其 `get_sogou_cookie.js` 取得 Cookie 并按需 `-c` 传入（Cookie 仅缓解**会话维**反爬）。Cookie 为会话级凭据，禁止写入进度文件或日志、禁止回显明文。
 - 运行检索或抓取脚本时，禁止使用会提前关闭管道的写法（例如把输出管道给只取前若干行的命令）。管道被关闭会中断进程，导致落盘失败、整批结果丢失。应当先重定向到日志文件，再读取日志。
 - **退出码 / `ANTI_SPIDER` 判据表**（wechat-article-search 契约，必须据此分流，禁止一律当限流）：
 

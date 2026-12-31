@@ -402,14 +402,18 @@ parts.forEach((seg, i) => {
 });
 function allowedFlags(rel) {
   const src = fs.readFileSync(path.join(SKILL_DIR, 'scripts', rel), 'utf8');
-  const set = new Set(); const re = /a\s*===\s*'--([a-z-]+)'/g; let m;
-  while ((m = re.exec(src))) set.add('--' + m[1]);
+  const set = new Set();
+  // 三种参数解析式：`a === '--x'`（pipeline/state/deps）· `arg('--x', …)`（level3_drive）· `argv.includes('--x')`（布尔开关）
+  for (const re of [/a\s*===\s*'--([a-z-]+)'/g, /arg\(\s*'--([a-z-]+)'/g, /argv\.includes\(\s*'--([a-z-]+)'\s*\)/g]) {
+    let m;
+    while ((m = re.exec(src))) set.add('--' + m[1]);
+  }
   return set;
 }
-const FLAGS = { pipeline: allowedFlags('pipeline.js'), state: allowedFlags('state.js'), deps: allowedFlags('check-deps.js') };
-check('★ 白名单判据自身有效（三脚本参数均已解析）',
-  FLAGS.pipeline.size >= 8 && FLAGS.state.size >= 15 && FLAGS.deps.size >= 3,
-  `pipeline=${FLAGS.pipeline.size} state=${FLAGS.state.size} deps=${FLAGS.deps.size}`);
+const FLAGS = { pipeline: allowedFlags('pipeline.js'), state: allowedFlags('state.js'), deps: allowedFlags('check-deps.js'), level3: allowedFlags('level3_drive.js') };
+check('★ 白名单判据自身有效（四脚本参数均已解析）',
+  FLAGS.pipeline.size >= 8 && FLAGS.state.size >= 15 && FLAGS.deps.size >= 3 && FLAGS.level3.size >= 6,
+  `pipeline=${FLAGS.pipeline.size} state=${FLAGS.state.size} deps=${FLAGS.deps.size} level3=${FLAGS.level3.size}`);
 function tokenize(cmd) {
   const out = []; let cur = '', q = null;
   for (const ch of cmd) {
@@ -424,7 +428,7 @@ function tokenize(cmd) {
 const BAD_FLAGS = [];
 for (const cmd of CMDS) {
   const t = tokenize(cmd); const s = t[1] || '';
-  const f = s.includes('pipeline.js') ? FLAGS.pipeline : s.includes('state.js') ? FLAGS.state : s.includes('check-deps.js') ? FLAGS.deps : null;
+  const f = s.includes('pipeline.js') ? FLAGS.pipeline : s.includes('state.js') ? FLAGS.state : s.includes('check-deps.js') ? FLAGS.deps : s.includes('level3_drive.js') ? FLAGS.level3 : null;
   if (!f) { BAD_FLAGS.push('未知脚本 ' + s); continue; }
   for (let i = 2; i < t.length; i++) if (t[i].startsWith('--') && !f.has(t[i])) BAD_FLAGS.push(t[i] + ' @ ' + cmd.slice(0, 50));
 }
