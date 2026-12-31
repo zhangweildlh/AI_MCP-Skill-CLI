@@ -361,6 +361,22 @@ console.log('\n=== ⑪ 续跑守护加固：folder_id 回写 / pendingDrift / ke
   check('report 文本含关键词覆盖提示', /关键词覆盖/.test(rRep.out), rRep.out.slice(-400));
 }
 
+// ── B 卡复盘回归（2026-12-31）：dedupKey 全/半角标点归一 + mark-ingested --kb-title 回写 ──
+// 背景：服务端入库会把标题半角标点改写为全角（实测 84/150 条漂移）→ 去重失配 → KB 重复膨胀
+// （folder 实测 1033 条中 45 组重复）。dedupKey 为导出纯函数（pipeline.js require 复用），白盒直测；
+// --kb-title 回写走 CLI 黑盒。零网络、零凭据。
+{
+  const { dedupKey } = require(STATE_JS);
+  check('★ dedupKey 全角逗号 ≡ 半角逗号（服务端标题漂移实测样本）',
+    dedupKey('聚力城市更新,共探2026广东城市更新新路径') === dedupKey('聚力城市更新，共探2026广东城市更新新路径'));
+  check('★ dedupKey 全角问号/叹号 ≡ 半角（既有删除语义不回归）',
+    dedupKey('真系“赢麻”?来了!') === dedupKey('真系“赢麻”？来了！') && dedupKey('真系“赢麻”?来了!') === dedupKey('真系“赢麻”来了'));
+  check('★ dedupKey 全角冒号/括号 ≡ 半角',
+    dedupKey('办法（试行）:2026版') === dedupKey('办法(试行):2026版'));
+  check('★ dedupKey 大小写归一不回归',
+    dedupKey('EPC总承包') === dedupKey('epc总承包'));
+}
+
 console.log('\n=== 汇总 ===');
 console.log(`通过 ${pass} / 失败 ${fail}`);
 if (fail) {
