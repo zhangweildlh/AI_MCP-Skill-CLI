@@ -60,11 +60,20 @@ const INGEST_STATES = ['pending', 'ingested', 'failed'];
  * ——否则标题长度恰为 30 时截断标记落在切片内，键仍会失配（实测命中 20→22）。
  */
 const TITLE_CAP = 30;
+// B 卡复盘（2026-12-31）实证：服务端入库时会把标题中的半角标点改写为全角（, → ，、! → ！、? → ？、: → ：等），
+// 导致 progress 标题与 KB 实际标题 dedupKey 失配 → ① 去重失配 → 同文重复入库（KB folder 实测 1033 条中
+// 45 组重复 / 107 条）；② report KB 复核按标题匹配误判。故 dedupKey 先做全角→半角标点归一再比对。
+const FW_PUNCT_MAP = {
+  '，': ',', '。': '.', '！': '!', '？': '?', '：': ':', '；': ';', '、': ',',
+  '（': '(', '）': ')', '「': '[', '」': ']', '『': '[', '』': ']', '《': '<', '》': '>',
+  '“': '"', '”': '"', '‘': "'", '’': "'", '＂': '"', '＇': "'", '．': '.', '～': '~', '·': '.',
+};
 const dedupKey = (t) => {
   let s = String(t == null ? '' : t).trim();
   s = s.replace(/^title:\s*["']?/, '').replace(/["']?\s*$/, '');
   s = s.replace(/\.md$/i, '');
   s = s.replace(/[.…]+$/, '');
+  s = s.replace(/[，。！？：；、（）「」『』《》“”‘’＂＇．～·]/g, (ch) => FW_PUNCT_MAP[ch] || ch);
   return s.replace(/\s+/g, '').replace(/[！？!？?]/g, '').toLowerCase().slice(0, TITLE_CAP);
 };
 
