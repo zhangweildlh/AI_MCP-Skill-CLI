@@ -1,10 +1,15 @@
 # -*- coding: utf-8 -*-
-"""阶段 3：逐源真机诊断，定位失败阶段、错误类别与出错源码行（自动精修的输入）。
+"""阶段 3：逐源真机诊断，定位失败阶段、错误类别、亚型与出错源码行（自动精修的输入）。
 
 对 check_result.json 中判定为 INVALID 的源逐个调用 debug_source，
-解析四链路逐步日志，输出失败阶段（search/detail/toc/content）、
-错误类别（JS_ECMASCRIPT / CSS_SELECTOR / JSONPATH / NETWORK / TIMEOUT / EMPTY_RESULT 等）
-与出错源码行，供 doctor_fix.py 生成定点补丁。
+解析四链路逐步日志，输出：
+- stage        失败阶段（search/detail/toc/content/unknown）
+- error_code   JS_ECMASCRIPT / CSS_SELECTOR / JSONPATH / NETWORK / TIMEOUT / OTHER_EXCEPTION /
+               EMPTY_RESULT / SOURCE_NOT_FOUND / CHANNEL_BUSY / SITE_BLOCK / MCP_EXCEPTION
+- subtype      JS 亚型（NULL_ACCESS / JSON_SYNTAX / REGEX_DIV_TYPO / GENERIC）或 EMPTY_SEARCH 等
+- retryable    是否属瞬时类（NETWORK/TIMEOUT/CHANNEL_BUSY/MCP_EXCEPTION）
+- source_line / source_line_no  出错规则源码行及行号
+- book_count / chapter_count    调试日志中的书籍总数与目录总数（供复验门使用）
 
 用法：
   python doctor_diagnose.py --in check_result.json --out diagnose.json --limit 0
@@ -18,7 +23,7 @@ import time
 from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import LegadoMCP, dump_json, load_config, load_json, note  # noqa: E402
+from doctor_common import LegadoMCP, detect_waf, dump_json, load_config, load_json, note  # noqa: E402
 
 STAGE_MARKS = [
     ("content", "︾开始解析正文页"),
@@ -26,10 +31,54 @@ STAGE_MARKS = [
     ("detail", "︾开始解析详情页"),
     ("search", "︾开始解析搜索页"),
 ]
-ERR_RE = re.compile(r"(?:com\.script\.ScriptException:\s*)?(org\.htmlunit[^\n]*|java\.[^\n]*Exception[^\n]*|Error:\s*[^\n]+|[^\n]*Exception:[^\n]*)")
+ERR_RE = re.compile(
+    r"(?:com\.script\.ScriptException:\s*)?"
+    r"(org\.htmlunit[^\n]*|java\.[^\n]*Exception[^\n]*|Error:\s*[^\n]+|[^\n]*Exception:[^\n]*)")
+LINE_NO_RE = re.compile(r"→\s*(\d+)\s*[│|]")
+RETRYABLE_CODES = ("NETWORK", "TIMEOUT", "CHANNEL_BUSY", "MCP_EXCEPTION")
+
+
+def classify_error(err):
+    """错误文本 → (error_code, subtype)。"""
+    e = err or ""
+    if not e:
+        return "EMPTY_RESULT", ""
+    if "EcmaError" in e:
+        sub = "GENERIC"
+        if "null 的属性" in e or "undefined 的属性" in e:
+            sub = "NULL_ACCESS"
+        elif "Unexpected token" in e or "SyntaxError" in e:
+            sub = "JSON_SYNTAX"
+        return "JS_ECMASCRIPT", sub
+    if "正则文字没有限制" in e or "正则表达式文字没有限制" in e:
+        return "OTHER_EXCEPTION", "REGEX_DIV_TYPO"
+    if "Unexpected token" in e or ("SyntaxError" in e and "JSON" in e):
+        return "JS_ECMASCRIPT", "JSON_SYNTAX"
+    if "SelectorParseException" in e:
+        return "CSS_SELECTOR", ""
+    if "PathNotFoundException" in e or "InvalidPathException" in e:
+        return "JSONPATH", ""
+    if any(k in e for k in ("UnknownHost", "ConnectException", "SocketException", "UnknownHostException")):
+        return "NETWORK", ""
+    if "timeout" in e.lower() or "超时" in e or "Timeout" in e:
+        return "TIMEOUT", ""
+    return "OTHER_EXCEPTION", "GENERIC"
 
 
 def diagnose(text):
+    text = text or ""
+    # MCP 层直接报错（未进入解析管线）
+    if "未找到源" in text and not ERR_RE.search(text):
+        return {"stage": "unknown", "error_code": "SOURCE_NOT_FOUND", "subtype": "",
+                "error_detail": "源不在 App 书源库", "retryable": False,
+                "book_count": None, "chapter_count": None, "debug_ok": False,
+                "source_line": "", "source_line_no": None, "error_lines": []}
+    if ("占用中" in text or "busy" in text.lower()) and not ERR_RE.search(text):
+        return {"stage": "unknown", "error_code": "CHANNEL_BUSY", "subtype": "",
+                "error_detail": "调试通道占用", "retryable": True,
+                "book_count": None, "chapter_count": None, "debug_ok": False,
+                "source_line": "", "source_line_no": None, "error_lines": []}
+
     last_stage = "unknown"
     order = {s: i for i, (s, _) in enumerate(STAGE_MARKS)}
     for line in text.splitlines():
@@ -38,30 +87,26 @@ def diagnose(text):
                 if last_stage == "unknown" or order[st] < order.get(last_stage, 99):
                     last_stage = st
                 break
-    m = ERR_RE.search(text)
-    err = m.group(1).strip()[:220] if m else ""
-    if "EcmaError" in err:
-        code = "JS_ECMASCRIPT"
-    elif "SelectorParseException" in err:
-        code = "CSS_SELECTOR"
-    elif "PathNotFoundException" in err or "InvalidPathException" in err:
-        code = "JSONPATH"
-    elif any(k in err for k in ("UnknownHost", "ConnectException", "SocketException")):
-        code = "NETWORK"
-    elif "timeout" in err.lower() or "超时" in err:
-        code = "TIMEOUT"
-    elif err:
-        code = "OTHER_EXCEPTION"
-    else:
-        code = "EMPTY_RESULT"
+    errors = [m.group(1).strip()[:220] for m in ERR_RE.finditer(text)]
+    err = errors[0] if errors else ""
+    code, subtype = classify_error(err)
+    if not err:
+        if detect_waf(text):
+            code, subtype = "SITE_BLOCK", "WAF"
+        elif last_stage == "search":
+            subtype = "EMPTY_SEARCH"
     bc = re.search(r"◇书籍总数:(\d+)", text)
     cc = re.search(r"◇目录总数:(\d+)", text)
     ok = (last_stage == "content" and not err and "正文页解析完成" in text)
-    return {"stage": last_stage, "error_code": code, "error_detail": err,
+    src_line = next((ln.strip() for ln in text.splitlines() if "→" in ln), "")[:220]
+    m_no = LINE_NO_RE.search(src_line)
+    return {"stage": last_stage, "error_code": code, "subtype": subtype,
+            "error_detail": err, "error_lines": errors[:3],
+            "retryable": code in RETRYABLE_CODES,
             "book_count": int(bc.group(1)) if bc else None,
             "chapter_count": int(cc.group(1)) if cc else None,
-            "debug_ok": ok,
-            "source_line": next((ln.strip() for ln in text.splitlines() if "→" in ln), "")[:220]}
+            "debug_ok": ok, "source_line": src_line,
+            "source_line_no": int(m_no.group(1)) if m_no else None}
 
 
 def main():
@@ -99,18 +144,21 @@ def main():
             d = diagnose(r.get("text", ""))
             d["mcp_error"] = bool(r.get("isError"))
         except Exception as e:
-            d = {"stage": "unknown", "error_code": "MCP_EXCEPTION", "debug_ok": False,
-                 "error_detail": "%s: %s" % (type(e).__name__, str(e)[:120])}
+            d = {"stage": "unknown", "error_code": "MCP_EXCEPTION", "subtype": "",
+                 "error_detail": "%s: %s" % (type(e).__name__, str(e)[:120]),
+                 "retryable": True, "debug_ok": False}
         rows.append({"url": u, "diagnosis": d})
         if i % 20 == 0 or i == len(todo):
             dump_json({"total": len(rows), "items": rows,
                        "stage_dist": dict(Counter(r["diagnosis"]["stage"] for r in rows)),
-                       "code_dist": dict(Counter(r["diagnosis"]["error_code"] for r in rows))},
+                       "code_dist": dict(Counter(r["diagnosis"]["error_code"] for r in rows)),
+                       "retryable_count": sum(1 for r in rows if r["diagnosis"].get("retryable"))},
                       args.out)
             note("DIAG %d/%d elapsed=%.0fs" % (i, len(todo), time.time() - t0))
     dump_json({"total": len(rows), "items": rows,
                "stage_dist": dict(Counter(r["diagnosis"]["stage"] for r in rows)),
-               "code_dist": dict(Counter(r["diagnosis"]["error_code"] for r in rows))}, args.out)
+               "code_dist": dict(Counter(r["diagnosis"]["error_code"] for r in rows)),
+               "retryable_count": sum(1 for r in rows if r["diagnosis"].get("retryable"))}, args.out)
     note("DIAG_DONE stage=%s code=%s" % (
         dict(Counter(r["diagnosis"]["stage"] for r in rows)),
         dict(Counter(r["diagnosis"]["error_code"] for r in rows))))
