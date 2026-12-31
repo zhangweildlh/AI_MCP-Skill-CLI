@@ -156,19 +156,28 @@ def main():
     before_total = container_count(m)
     cov = container_coverage(m, urls)
     items = []
+    unknown_state = 0
     for u in urls:
-        sstate = dict(state_map.get(u) or {"missing": True})
+        # 未提供实时快照时书源层状态未知：传 None 跳过书源层判据，
+        # 不臆断 SOURCE_NOT_FOUND（该码会直接进入 PRUNE，属高危误判）
+        sstate = state_map.get(u)
+        if sstate is None:
+            unknown_state += 1
         for c in cov.get(u, []):
             if args.container_group and not has_group(c.get("groupName"), args.container_group):
                 continue
             items.append(diagnose_container(
                 u, c, detect, retry, conn, check, sstate,
                 observations.get(u), args.container_group))
+    if unknown_state:
+        note("SOURCE_STATE_UNKNOWN:", unknown_state,
+             "(未提供 --web-sources 或快照缺该主键，跳过书源层判据)")
 
     summary = {
         "container_total": before_total,
         "diagnosed_containers": len(items),
         "scope_urls": len(urls),
+        "source_state_unknown": unknown_state,
         "failure_code": dict(Counter(x["failure_code"] for x in items)),
         "failure_layer": dict(Counter(x["failure_layer"] for x in items)),
         "stability": dict(Counter(x["stability"] for x in items)),

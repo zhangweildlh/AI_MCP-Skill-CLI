@@ -19,6 +19,17 @@ from urllib.parse import urljoin
 
 from mcp_client import MCP
 
+# 站点拦截/人机校验标记（大小写不敏感匹配正文前 4000 字符）
+WAF_MARKERS = ("Verify Yourself", "验证码", "身份验证", "Just a moment", "cf-browser-verification",
+               "GOEDGE_WAF", "captcha", "Access denied", "请开启JavaScript", "安全检查",
+               "浏览器标识异常", "人机验证", "滑动验证", "cf 盾", "cf盾", "5 秒盾")
+# 需登录/鉴权标记
+AUTH_MARKERS = ("需要登录", "请先登录", "登录后查看", "尚未登录", "未登录", "login_required",
+                "LoginRequired", "会员专享", "VIP专享", "付费墙")
+# 限流标记
+RATE_MARKERS = ("频繁请求", "搜索间隔", "请求过于频繁", "请求过多", "rate_limit",
+                "too many requests", "429")
+
 
 # ---------- 参数 ----------
 def base_parser(desc):
@@ -213,16 +224,37 @@ def count_books(text):
 
 
 def root_cause(text):
-    """按日志特征判根因，避免盲目重试。"""
+    """按日志特征判根因，避免盲目重试。
+    归一顺序：站点拦截/安全校验 > 网络层 > 协议/下载链接 > 鉴权/限流 > 错误页
+    > 脚本运行时 > 空列表 > 无书籍；均不命中记 UNKNOWN。"""
     t = text or ""
+    low = t.lower()
+    for k in WAF_MARKERS:
+        if k.lower() in low:
+            return "WAF_BLOCK"
     if "Connection reset" in t or "ERR_CONNECTION" in t or "ERR_CONNECTION_REFUSED" in t:
         return "NETWORK_RESET"
-    if "Expected URL scheme" in t:
+    if "timed out" in low or "timeout" in low or "TimeoutException" in t or "超时" in t:
+        return "NET_TIMEOUT"
+    if "SSLHandshakeException" in t or "SSLException" in t or "CertPathValidator" in t \
+            or "certificate" in low:
+        return "NET_SSL"
+    if "Expected URL scheme" in t or "MalformedURLException" in t:
         return "BAD_URL_SCHEME"
     if "下载链接为空" in t:
         return "EMPTY_DOWNLOAD_LINK"
+    for k in AUTH_MARKERS:
+        if k in t:
+            return "LOGIN_REQUIRED"
+    if any(k.lower() in low for k in RATE_MARKERS):
+        return "RATE_LIMITED"
     if re.search(r"error_page|class=[\"']error", t):
         return "ERROR_PAGE"
+    if "EcmaError" in t or "SyntaxError" in t or "JSONException" in t or "Unexpected token" in t:
+        return "JS_EVAL_FAIL"
+    if "NullPointerException" in t or "null 的属性" in t or "undefined 的属性" in t \
+            or "Cannot read property" in t:
+        return "JS_RUNTIME_FAIL"
     if "列表大小:0" in t:
         return "EMPTY_LIST"
     if "未获取到书籍" in t:
@@ -230,7 +262,39 @@ def root_cause(text):
     return "UNKNOWN"
 
 
-UNFIXABLE_CAUSES = {"NETWORK_RESET", "EMPTY_DOWNLOAD_LINK", "ERROR_PAGE"}
+# 站点侧不可修根因：命中即跳过复测/逆向，不反复撞击站点
+UNFIXABLE_CAUSES = {"NETWORK_RESET", "EMPTY_DOWNLOAD_LINK", "ERROR_PAGE", "WAF_BLOCK"}
+
+# 检测状态 → 判定分桶（UNJUDGED 不冒充有效/失效，须复测）
+STATUS_BUCKETS = {"PASS": "PASS", "FAIL": "FAIL", "NO_KIND_URL": "NO_ENTRY",
+                  "NO_RESULT": "UNJUDGED", "TOOL_ERROR": "UNJUDGED"}
+
+
+def status_bucket(status):
+    return STATUS_BUCKETS.get(str(status or ""), "UNJUDGED")
+
+
+def classify_detect_log(text, is_error=False):
+    """把 debug_source 返回文本归一成 (status, reason, book_count)。
+    缺「书籍总数」行时不判规则失效：工具报错记 TOOL_ERROR，其余记 NO_RESULT（分桶 UNJUDGED）。"""
+    cnt = count_books(text)
+    if cnt is None:
+        status = "TOOL_ERROR" if is_error else "NO_RESULT"
+        return status, status, None
+    if cnt > 0:
+        return "PASS", "", cnt
+    return "FAIL", root_cause(text), cnt
+
+
+def summarize_detect(rows):
+    """检测结果汇总（状态/分桶/根因/格式四维计数），供脚本输出与报告复用。"""
+    return {
+        "total": len(rows),
+        "status_dist": dict(Counter(r.get("status") for r in rows)),
+        "bucket_dist": dict(Counter(status_bucket(r.get("status")) for r in rows)),
+        "reason_dist": dict(Counter(r.get("reason") or "PASS" for r in rows)),
+        "fmt_dist": dict(Counter(r.get("fmt") for r in rows)),
+    }
 
 
 # ---------- 来源筛选 ----------
@@ -382,6 +446,8 @@ def url_boundary_report(sources):
         "with_space": sum(1 for u in urls if u != u.strip() or " " in u),
         "no_scheme": sum(1 for u in urls if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", u)),
         "with_hash": sum(1 for u in urls if "#" in u),
+        "non_http_pk": sum(1 for u in urls if not u.strip().startswith(("http://", "https://"))),
+        "duplicate_pk": len(urls) - len(set(urls)),
     }
 
 

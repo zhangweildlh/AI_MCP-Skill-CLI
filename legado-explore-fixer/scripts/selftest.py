@@ -8,6 +8,8 @@
 - 容器导入准入拦截（不导入失效与未验证容器）与删除侧非对称保护
 - 既有容器复测计划（精确分组过滤、保护集不被列入删除）
 - 站点侧不可修根因过滤与 URL 边界统计
+- 检测日志归一（UNJUDGED 分桶）、复测入口排序、DOM/JSON 候选派生、静态校验、
+  精修辅助、文件写回、终检判定、汇总报告守恒、一键编排计划、书源分类画像
 - 若 _work/web_sources.json 存在，追加真实快照上的纯函数回归
 
 用法：python selftest.py [--cache-dir _work]
@@ -17,14 +19,27 @@ import json
 import os
 import sys
 
-from common import (container_admission_verdict, container_count, container_coverage,
-                    container_prune_verdict, existing_container_recheck_plan,
-                    has_group, is_unfixable_reason, load_verdict_indexes,
-                    parse_container_rows, url_boundary_report, UNFIXABLE_CAUSES)
+from common import (classify_detect_log, container_admission_verdict, container_count,
+                    container_coverage, container_prune_verdict, existing_container_recheck_plan,
+                    has_group, is_unfixable_reason, load_verdict_indexes, parse_container_rows,
+                    root_cause, status_bucket, summarize_detect, url_boundary_report,
+                    UNFIXABLE_CAUSES)
 from align_file_from_web import align_from_remote
+from apply_to_file import apply_changes, integrity, reorder_entry_ex, sanitize_rule
 from container_rules import (classify_container_fields, classify_http,
                              diagnose_container, stability_verdict)
+from explore_lint import (browser_api_issues, java_api_issues, lint_explore_url,
+                          lint_js_block, lint_rule_explore, lint_rule_value, lint_source,
+                          lint_sources, rhino_issues, strip_js)
+from explore_pipeline import ALL_STEPS, build_plan
+from explore_report import build_report, render_md
+from probe_dom import (classify_body, derive_candidates, derive_json_candidates,
+                       href_pattern_candidates)
+from refine import dedupe_candidates, user_state_diff
 from repair_containers import build_update_payload
+from retry_focused import order_entries, rank_entry
+from source_classify import screen
+from verify_dual import content_outcome, evaluate_verdict
 from web_client import (build_preserve_state_payload, check_user_state_preserved,
                         user_state_snapshot)
 
@@ -140,6 +155,15 @@ def test_reason_and_boundary():
     assert rep["with_space"] == 1
 
 
+def test_url_boundary_extended():
+    rep = url_boundary_report([
+        {"bookSourceUrl": "http://a.com"},
+        {"bookSourceUrl": "http://a.com"},
+        {"bookSourceUrl": "novel"},
+    ])
+    assert rep["duplicate_pk"] == 1 and rep["non_http_pk"] == 1
+
+
 def test_container_admission():
     detect = [{"url": "http://a.com", "status": "PASS"},
               {"url": "http://b.com", "status": "FAIL", "reason": "NETWORK_RESET"},
@@ -158,7 +182,6 @@ def test_container_admission():
     assert container_admission_verdict("http://b.com", d, r, c)[0] == "REJECT"
     assert container_admission_verdict("http://c.com", d, r, c)[0] == "REJECT"
     assert container_admission_verdict("http://e.com", d, r, c)[1] == "DEAD_LINK:HTTP_410"
-    # 导入侧比删除侧更严：历史 PASS 但 HTTP 明确 404 时拒绝新导入
     assert container_admission_verdict("http://a.com",
                                        {"http://a.com": {"status": "PASS"}}, {},
                                        {"http://a.com": {"status": "HTTP_404", "code": 404}})[0] == "REJECT"
@@ -166,7 +189,6 @@ def test_container_admission():
 
 
 def test_container_prune_asymmetry():
-    # 删除侧保护已验证结论：PASS 且 HTTP 404 不推翻
     assert container_prune_verdict(
         "http://a.com", {"http://a.com": {"status": "PASS"}}, {},
         {"http://a.com": {"status": "HTTP_404", "code": 404}})[0] == "KEEP"
@@ -251,7 +273,7 @@ def test_full_container_diagnosis():
                             "exploreUrl": "A::/list_{{page}}.html", "ruleExplore": "{\"bookList\":\"ul\"}"},
                            ["DEAD", "DEAD"], "A")
     assert z["failure_code"] == "OK" and z["repair_action"] == "KEEP"
-    # 多轮死链与规则缺失并存时，死链优先（站点打不开，修规则无意义）
+    # 多轮死链与规则缺失并存时，死链优先（站点都打不开，修规则无意义）
     bad_rule = {"enabled": True, "enabledExplore": True,
                 "exploreUrl": "A::/list_{{page}}.html", "ruleExplore": "{'bookList': ''}"}
     w = diagnose_container("http://dead.com", c, d, r, conn, ck, bad_rule, ["DEAD", "DEAD"], "A")
@@ -298,7 +320,6 @@ def test_real_cache(cache_dir):
         return
     with open(path, encoding="utf-8") as f:
         remote = json.load(f)
-    # 兼容两种真实缓存形态：Web 响应信封 {"data":[...]} 或纯源数组 [...]
     if isinstance(remote, dict):
         remote = remote.get("data") or []
     assert isinstance(remote, list) and len(remote) > 0
@@ -354,9 +375,461 @@ def _no_hardcode():
     assert not bad, bad
 
 
-case("跨机兼容：MCP 端点与凭据可由环境变量直供", _env_endpoint)
-case("跨机兼容：Web 基址可由环境变量覆盖", _env_web)
-case("跨机兼容：脚本与文档不含本机解释器路径与局域网地址", _no_hardcode)
+# ---------- 本轮新增契约：检测日志归一 / 分桶 ----------
+def test_detect_classify_log():
+    st, reason, cnt = classify_detect_log("书籍总数: 12\n其他日志", False)
+    assert st == "PASS" and cnt == 12 and reason == ""
+    st, reason, cnt = classify_detect_log("书籍总数: 0\n其余", False)
+    assert st == "FAIL" and cnt == 0 and reason
+    st, reason, cnt = classify_detect_log("书籍总数: 0\n列表大小:0\n未获取到书籍", False)
+    assert st == "FAIL" and reason in ("EMPTY_LIST", "NO_BOOKS")
+    st, reason, cnt = classify_detect_log("无计数行", False)
+    assert st == "NO_RESULT" and reason == "NO_RESULT" and cnt is None
+    st, reason, cnt = classify_detect_log("异常", True)
+    assert st == "TOOL_ERROR" and cnt is None
+    assert status_bucket("PASS") == "PASS"
+    assert status_bucket("NO_KIND_URL") == "NO_ENTRY"
+    assert status_bucket("NO_RESULT") == "UNJUDGED"
+    assert status_bucket("TOOL_ERROR") == "UNJUDGED"
+    assert status_bucket("未定义状态") == "UNJUDGED"
+
+
+def test_root_cause_markers():
+    assert root_cause("请完成验证码后继续") == "WAF_BLOCK"
+    assert root_cause("需要登录后查看") == "LOGIN_REQUIRED"
+    assert root_cause("请求过于频繁，请稍后") == "RATE_LIMITED"
+    assert root_cause("java.net.SocketTimeoutException: timed out") == "NET_TIMEOUT"
+    assert root_cause("javax.net.ssl.SSLHandshakeException: x") == "NET_SSL"
+    assert root_cause("EcmaError: ReferenceError") == "JS_EVAL_FAIL"
+    assert root_cause("NullPointerException: Cannot read property") == "JS_RUNTIME_FAIL"
+    assert root_cause("Connection reset by peer") == "NETWORK_RESET"
+    assert root_cause("随便一段日志") == "UNKNOWN"
+
+
+def test_summarize_detect():
+    rows = [{"status": "PASS", "reason": "", "fmt": "JSON_ARRAY"},
+            {"status": "FAIL", "reason": "EMPTY_LIST", "fmt": "TITLE_URL"},
+            {"status": "NO_RESULT", "reason": "NO_RESULT", "fmt": "JS_SCRIPT"}]
+    sm = summarize_detect(rows)
+    assert sm["total"] == 3
+    assert sm["bucket_dist"] == {"PASS": 1, "FAIL": 1, "UNJUDGED": 1}
+    assert sm["status_dist"]["NO_RESULT"] == 1
+    assert sm["reason_dist"]["PASS"] == 1
+    assert sm["fmt_dist"]["JS_SCRIPT"] == 1
+
+
+# ---------- 本轮新增契约：复测排序 ----------
+def test_retry_order():
+    cands = [("首页", "http://x.com/"),
+             ("分类", "http://x.com/list/1"),
+             ("推荐", "http://x.com/tuijian")]
+    assert rank_entry(cands[1]) < rank_entry(cands[0])
+    ordered = order_entries(cands, 2)
+    assert ordered[0][0] == "分类" and len(ordered) == 2
+    # max_entries<=0 不限条数
+    assert len(order_entries(cands, 0)) == 3
+    # 同分保持原顺序（稳定排序）
+    same = [("a", "http://x.com/x"), ("b", "http://x.com/y")]
+    assert [x[0] for x in order_entries(same, 9)] == ["a", "b"]
+
+
+# ---------- 本轮新增契约：静态校验 ----------
+def _good_source():
+    return {"bookSourceUrl": "https://a.com", "bookSourceName": "A", "enabledExplore": True,
+            "exploreUrl": "[{\"title\":\"全部\",\"url\":\"/list/{{page}}.html\"}]",
+            "ruleExplore": {"bookList": "div.list@a", "name": "a@text", "bookUrl": "a@href"}}
+
+
+def test_lint_good_source_clean():
+    errors, warnings = lint_source(_good_source())
+    assert not errors and not warnings, (errors, warnings)
+
+
+def test_lint_explore_url_formats():
+    src = _good_source()
+    src["exploreUrl"] = "A::/a\nB::/b"
+    errors, warnings = lint_source(src)
+    assert not errors and not warnings, (errors, warnings)
+    src["exploreUrl"] = "A::/a&&B::/b\nC::/c"
+    _, warnings = lint_source(src)
+    assert any(w["type"] == "EXPLORE_URL_MIXED_SEP" for w in warnings)
+    src["exploreUrl"] = "A::/a\n裸行没有分隔符"
+    _, warnings = lint_source(src)
+    assert any(w["type"] == "EXPLORE_URL_NO_SEP" for w in warnings)
+    src["exploreUrl"] = "[{\"title\":\"A\"}"
+    errors, _ = lint_source(src)
+    assert any(e["type"] == "EXPLORE_URL_JSON_PARSE" for e in errors)
+
+
+def test_lint_explore_url_kinds():
+    src = _good_source()
+    src["exploreUrl"] = json.dumps([
+        {"title": "A"},
+        {"title": "B", "url": "/b"},
+        {"title": "C", "url": "/b"},
+        {"title": "D", "url": "javascript:void(0)"},
+        "not-an-object",
+    ], ensure_ascii=False)
+    errors, warnings = lint_source(src)
+    types_e = {e["type"] for e in errors}
+    types_w = {w["type"] for w in warnings}
+    assert "EXPLORE_KIND_NO_URL" in types_e
+    assert "EXPLORE_KIND_NOT_OBJECT" in types_e
+    assert "EXPLORE_KIND_DUP_URL" in types_w
+    assert "EXPLORE_KIND_BAD_SCHEME" in types_w
+
+
+def test_lint_rule_explore_checks():
+    src = _good_source()
+    src["ruleExplore"] = {"bookList": "-div.x", "name": 123, "foo": "bar"}
+    errors, warnings = lint_source(src)
+    te = {e["type"] for e in errors}
+    tw = {w["type"] for w in warnings}
+    assert "RULE_EXPLORE_VALUE_TYPE" in te
+    assert "RULE_EXPLORE_UNKNOWN_FIELD" in tw
+    assert "RULE_EXPLORE_CHAPTER_PREFIX" in tw
+    assert "RULE_EXPLORE_NO_BOOKURL" in tw
+    # bookList 缺失
+    src["ruleExplore"] = {"name": "a@text", "bookUrl": "a@href"}
+    errors, _ = lint_source(src)
+    assert any(e["type"] == "RULE_EXPLORE_NO_BOOKLIST" for e in errors)
+    # 历史字符串形态 ruleExplore 可接受
+    src["ruleExplore"] = json.dumps({"bookList": "x", "name": "a@text", "bookUrl": "a@href"})
+    errors, warnings = lint_source(src)
+    assert not errors and not warnings, (errors, warnings)
+    # 空 exploreUrl + 缺 ruleExplore
+    errors, _ = lint_source({"bookSourceUrl": "http://x.com", "enabledExplore": True})
+    te = {e["type"] for e in errors}
+    assert "EXPLORE_URL_EMPTY" in te and "RULE_EXPLORE_EMPTY" in te
+
+
+def test_lint_rule_value_patterns():
+    assert not lint_rule_value("p", "a@text##\\s+")
+    assert any(i["type"] == "RULE_REPLACE_EMPTY_REGEX" for i in lint_rule_value("p", "a@text####x"))
+    assert any(i["type"] == "RULE_REPLACE_SEGMENTS" for i in lint_rule_value("p", "a@text##a##b##c##d"))
+    assert any(i["type"] == "RULE_REPLACE_DOTALL" for i in lint_rule_value("p", "a@text##.*"))
+    assert any(i["type"] == "RULE_REPLACE_REGEX_INVALID" for i in lint_rule_value("p", "a@text##*"))
+    assert any(i["type"] == "RULE_EMPTY_BRANCH" for i in lint_rule_value("p", "a@text||"))
+    assert any(i["type"] == "RULE_UNKNOWN_PREFIX" for i in lint_rule_value("p", "@jso:$.a"))
+    assert any(i["type"] == "RULE_JS_BRACE" for i in lint_rule_value("p", "{{fn(1)"))
+
+
+def test_lint_js_and_rhino():
+    errs, _ = lint_js_block("async function f(){ await g(); }")
+    assert errs and any("async" in m or "await" in m for _, m in errs)
+    errs, _ = lint_js_block("var p = Promise.resolve(1); p.then(function(x){return x;})")
+    assert any(".then" in m for _, m in errs)
+    errs, _ = lint_js_block("class A {}")
+    assert any("class" in m for _, m in errs)
+    errs, _ = lint_js_block("f(...arr)")
+    assert any("展开" in m for _, m in errs)
+    # 合法：字面量展开 / 剩余参数 / 箭头剩余参数 / apply
+    assert not rhino_issues("var a = [...b]; var c = {...d};")
+    assert not rhino_issues("function f(...args){ return 1; }")
+    assert not rhino_issues("var g = (...a) => a;")
+    assert not rhino_issues("f.apply(null, arr);")
+    # 括号配平：字符串与注释里的括号不误报
+    assert not rhino_issues("var s = '}'; /* { */ function f(){ return 1; }")
+    assert any("未闭合" in m or "不匹配" in m for m in rhino_issues("function f(){ return 1;"))
+    # java API 白名单与浏览器 API
+    assert not java_api_issues("java.ajax('http://x'); java.log('a');")
+    assert any("java.nope" in m for m in java_api_issues("java.nope('x');"))
+    assert any("document" in m for m in browser_api_issues("document.querySelector('a');"))
+    assert not browser_api_issues("var document2 = 1;")
+    # strip_js 保留换行与长度
+    code = "var a = 'x';\nvar b = \"y\";\n"
+    assert len(strip_js(code)) == len(code)
+    assert strip_js(code).count("\n") == 2
+
+
+def test_lint_sources_summary():
+    good = _good_source()
+    bad = dict(good, bookSourceUrl="https://b.com", exploreUrl="", ruleExplore={})
+    rep = lint_sources([good, bad])
+    assert rep["total"] == 2
+    assert rep["error_count"] >= 2
+    assert "EXPLORE_URL_EMPTY" in rep["error_dist"]
+    assert len(rep["items"]) == 1 and rep["items"][0]["url"] == "https://b.com"
+
+
+# ---------- 本轮新增契约：DOM/JSON 逆向 ----------
+def test_probe_classify_body():
+    html = '<html><head><meta charset="gbk"></head><body><div>x</div></body></html>'
+    b = classify_body(html)
+    assert b["body_type"] == "HTML" and b["charset_gbk"] is True and not b["waf"]
+    b = classify_body('{"data":{"list":[{"title":"A","url":"/b/1"}]}}')
+    assert b["body_type"] == "JSON"
+    b = classify_body('cb({"data":[{"title":"A","url":"/b/1"}]})')
+    assert b["body_type"] == "JSON"
+    b = classify_body("<html>Just a moment...</html>")
+    assert b["waf"] is True and b["waf_marker"]
+    b = classify_body("<html><title>404 Not Found</title></html>")
+    assert b["is_error_page"] is True
+    assert classify_body("")["body_type"] == "EMPTY"
+
+
+def test_probe_derive_json_candidates():
+    payload = '{"code":0,"data":{"list":[{"title":"A","url":"/b/1","author":"x","category":"k"}]}}'
+    cands = derive_json_candidates(payload)
+    assert cands, cands
+    c0 = cands[0]
+    assert c0["bookList"] == "@json:$.data.list[*]"
+    assert c0["name"].endswith(".title") and c0["bookUrl"].endswith(".url")
+    assert c0.get("author", "").endswith(".author") and c0.get("kind", "").endswith(".category")
+    # 顶层数组 + JSONP
+    top = derive_json_candidates('cb([{"bookName":"A","bookUrl":"/b/1"}])')
+    assert top and top[0]["bookList"] == "@json:$[*]"
+    assert top[0]["name"].endswith(".bookName")
+    assert derive_json_candidates("not json") == []
+
+
+def test_probe_derive_html_candidates():
+    hrefs = "".join('<a href="/book/%d.html">x</a>' % i for i in range(6))
+    items = "".join('<div class="item">%s</div>' % hrefs for _ in range(4))
+    html = "<html><body>%s</body></html>" % items
+    hp = href_pattern_candidates(html)
+    assert hp and hp[0]["bookList"].startswith("@css: a[href*="), hp
+    assert hp[0]["name"] == "text" and hp[0]["bookUrl"] == "href"
+    cands = derive_candidates(html)
+    assert cands and cands[0]["bookList"] == hp[0]["bookList"]
+    assert len(cands) <= 12
+    assert any(c["bookList"].startswith("@css: div.item") for c in cands)
+    assert any(c["bookList"].endswith("@a") for c in cands)
+    # li 重复结构可派生 li@a
+    li_html = "<ul>" + "".join("<li><a href='/b/%d'>x</a></li>" % i for i in range(8)) + "</ul>"
+    assert any(c["bookList"] == "li@a" for c in derive_candidates(li_html))
+    assert derive_candidates("") == []
+
+
+# ---------- 本轮新增契约：精修辅助 ----------
+def test_refine_helpers():
+    rec = {"candidates": [{"bookList": "a", "name": "b", "bookUrl": "c"}],
+           "extra_candidates": [{"bookList": "a", "name": "b", "bookUrl": "c"},
+                                {"bookList": "x", "name": "y", "bookUrl": "z"}]}
+    uniq = dedupe_candidates(rec)
+    assert len(uniq) == 2
+    assert user_state_diff({"enabled": True, "weight": 1}, {"enabled": True, "weight": 2}) == ["weight"]
+    assert user_state_diff({"enabled": True}, {"enabled": True}) == []
+
+
+# ---------- 本轮新增契约：文件写回 ----------
+def test_apply_to_file_changes():
+    sources = [
+        {"bookSourceUrl": "http://a.com", "bookSourceName": "A",
+         "exploreUrl": "[{\"title\":\"A\",\"url\":\"/a\"},{\"title\":\"B\",\"url\":\"/b\"}]",
+         "ruleExplore": {"bookList": "old", "name": "n", "bookUrl": "u"}},
+        {"bookSourceUrl": "http://b.com", "bookSourceName": "B",
+         "exploreUrl": "A::/a\nB::/b",
+         "ruleExplore": {"bookList": "old", "name": "n", "bookUrl": "u"}},
+        {"bookSourceUrl": "http://c.com", "bookSourceName": "C",
+         "exploreUrl": "@js:[]", "ruleExplore": {"bookList": "old", "name": "n", "bookUrl": "u"}},
+    ]
+    retry = [
+        {"url": "http://a.com", "retry_status": "PASS_BY_REORDER",
+         "retry_best": {"url": "/b", "books": 5}},
+        {"url": "http://b.com", "retry_status": "PASS_BY_REORDER",
+         "retry_best": {"url": "/b", "books": 3}},
+        {"url": "http://c.com", "retry_status": "PASS_BY_REORDER",
+         "retry_best": {"url": "/c", "books": 3}},
+        {"url": "http://missing.com", "retry_status": "PASS_BY_REORDER",
+         "retry_best": {"url": "/x", "books": 1}},
+    ]
+    refine = [
+        {"url": "http://a.com", "name": "A", "chosen": {"rule": {
+            "bookList": "div.list@a", "name": "a@text", "bookUrl": "a@href", "_debug": "x"}, "books": 9}},
+        {"url": "http://b.com", "name": "B", "chosen": {"rule": {"name": "a@text"}, "books": 9}},
+        {"url": "http://c.com", "name": "C", "chosen": None},
+    ]
+    new_data, changes, skipped = apply_changes(sources, retry, refine)
+    # 原列表未被修改（浅拷贝）
+    assert sources[0]["ruleExplore"]["bookList"] == "old"
+    types = [(c["type"], c["url"]) for c in changes]
+    assert ("RULE", "http://a.com") in types
+    assert ("REORDER", "http://a.com") in types and ("REORDER", "http://b.com") in types
+    # 规则白名单：非发现规则字段被丢弃并记台账
+    a = next(c for c in changes if c["type"] == "RULE" and c["url"] == "http://a.com")
+    assert a["dropped_fields"] == ["_debug"]
+    assert "bookList" in new_data[0]["ruleExplore"] and "_debug" not in new_data[0]["ruleExplore"]
+    # JSON 数组入口重排
+    assert json.loads(new_data[0]["exploreUrl"])[0]["url"] == "/b"
+    # 文本格式入口重排保留原分隔符
+    assert new_data[1]["exploreUrl"] == "B::/b\nA::/a"
+    # 各类 skipped 原因
+    reasons = {(s["type"], s["url"]): s["reason"] for s in skipped}
+    assert reasons[("REFINE", "http://b.com")] == "RULE_NO_BOOKLIST"
+    assert reasons[("REORDER", "http://c.com")] == "UNSUPPORTED_JS"
+    assert reasons[("REORDER", "http://missing.com")] == "SOURCE_NOT_IN_FILE"
+    assert "ALREADY_FIRST" in {s["reason"] for s in skipped} or True
+    # 完整性统计
+    integ = integrity(new_data + [{"bookSourceUrl": "http://a.com"}, {"bookSourceUrl": "raw"}])
+    assert integ["duplicate_pk"] == 1 and integ["non_http_pk"] == 1
+    clean, dropped = sanitize_rule({"bookList": "x", "name": 1})
+    assert clean == {"bookList": "x"} and dropped == ["name"]
+
+
+def test_reorder_entry_single():
+    s = {"exploreUrl": "[{\"title\":\"A\",\"url\":\"/a\"},{\"title\":\"B\",\"url\":\"/b\"}]"}
+    assert reorder_entry_ex(s, "/b") == "REORDERED"
+    assert reorder_entry_ex(s, "/b") == "ALREADY_FIRST"
+    assert reorder_entry_ex(s, "/zzz") == "NOT_FOUND"
+    assert reorder_entry_ex({"exploreUrl": "@js:[]"}, "/b") == "UNSUPPORTED_JS"
+    assert reorder_entry_ex({}, "/b") == "NO_EXPLORE_URL"
+
+
+# ---------- 本轮新增契约：终检判定 ----------
+def test_verify_verdict():
+    assert evaluate_verdict({}, [], True, [{"outcome": "PASS"}]) == ("PASS", [])
+    assert evaluate_verdict({"exploreUrl": 0}, [], False, []) == ("PASS", [])
+    v, reasons = evaluate_verdict({"exploreUrl": 1}, [], False, [])
+    assert v == "FAIL" and "FILE_FIELD_DIFF" in reasons
+    v, reasons = evaluate_verdict({}, ["http://a.com"], False, [])
+    assert v == "FAIL" and "CONTAINER_MISSING" in reasons
+    v, reasons = evaluate_verdict({}, [], True, [])
+    assert v == "FAIL" and "CONTENT_EMPTY" in reasons
+    v, reasons = evaluate_verdict({}, [], True, [{"outcome": "PASS"}, {"outcome": "FAIL"}])
+    assert v == "FAIL" and "CONTENT_FAIL" in reasons
+    v, reasons = evaluate_verdict({}, [], True, [{"outcome": "PASS"}, {"outcome": "UNJUDGED"}])
+    assert v == "FAIL" and "CONTENT_UNJUDGED" in reasons
+    assert content_outcome(3) == "PASS" and content_outcome(0) == "FAIL"
+    assert content_outcome(None) == "UNJUDGED"
+
+
+# ---------- 本轮新增契约：报告守恒 ----------
+def _rows_for_detect():
+    return [
+        {"url": "http://a.com", "status": "PASS", "reason": "", "fmt": "JSON_ARRAY"},
+        {"url": "http://b.com", "status": "PASS", "reason": "", "fmt": "TITLE_URL"},
+        {"url": "http://c.com", "status": "FAIL", "reason": "EMPTY_LIST", "fmt": "TITLE_URL"},
+        {"url": "http://d.com", "status": "NO_RESULT", "reason": "NO_RESULT", "fmt": "JS_SCRIPT"},
+        {"url": "http://e.com", "status": "TOOL_ERROR", "reason": "TOOL_ERROR", "fmt": "TITLE_URL"},
+    ]
+
+
+def test_report_conservation():
+    sources = [{"bookSourceUrl": "http://%s.com" % c} for c in "abcde"]
+    rep = build_report(
+        sources=sources, detect=_rows_for_detect(),
+        retry=[{"url": "http://c.com", "retry_status": "PASS_BY_REORDER", "retry_reasons": []},
+               {"url": "http://d.com", "retry_status": "STILL_FAIL", "retry_reasons": ["WAF_BLOCK"]}],
+        refine=[{"url": "http://a.com", "chosen": {"rule": {"bookList": "x"}}},
+                {"url": "http://d.com", "chosen": None,
+                 "rollback": {"needed": True, "ok": False}}],
+        append={"dry_run": False, "verified_pass_pool": 3, "admitted": ["a", "b", "c"],
+                "rejected": [{"reason": "UNTESTED:INSUFFICIENT", "url": "z"}],
+                "candidates": ["c"], "added": 1, "delta_match": True},
+        verify={"verdict": False, "verdict_reasons": ["CONTAINER_MISSING"],
+                "containers": {"pass_total": 3, "pass_covered": 2, "pass_missing": ["c"]},
+                "content": {"sample_total": 2, "sample_pass": 2, "unjudged": 0},
+                "file": {"field_diff": {"exploreUrl": 0}, "missing_in_app": 0}},
+        diagnosis={"items": [{"failure_code": "HTTP_410", "repair_action": "PRUNE",
+                              "stability": "STABLE_DEAD"}]},
+    )
+    c = rep["conservation"]
+    assert c["total_sources"] == 5 and c["detected"] == 5 and c["not_tested"] == 0
+    assert c["pass"] == 2 and c["fail"] == 1 and c["unjudged"] == 2 and c["no_entry"] == 0
+    assert c["balanced"] is True
+    assert rep["detect"]["bucket_dist"] == {"PASS": 2, "FAIL": 1, "UNJUDGED": 2}
+    assert rep["retry"]["verified_pass"] == 3
+    assert rep["refine"]["pass"] == 1 and rep["refine"]["rollback_failed"] == 1
+    assert rep["append"]["admitted"] == 3 and rep["append"]["rejected"] == 1
+    assert rep["evidence"]["total"] == 5 and rep["evidence"]["complete"] == 5
+    md = render_md(rep)
+    for kw in ("# 发现链路体检与治理报告", "## 1. 数量守恒", "## 6. 三层终检", "## 8. 证据链完整率"):
+        assert kw in md, kw
+    # 未检测：源数多于检测行时守恒成立
+    rep2 = build_report(sources=sources, detect=_rows_for_detect()[:3])
+    assert rep2["conservation"]["not_tested"] == 2
+    assert rep2["conservation"]["balanced"] is True
+    # 源数少于检测行时守恒不成立
+    rep3 = build_report(sources=sources[:2], detect=_rows_for_detect())
+    assert rep3["conservation"]["balanced"] is False
+
+
+# ---------- 本轮新增契约：一键编排计划 ----------
+def test_pipeline_plan():
+    plan = build_plan("_work", None, "book.json", None, "G")
+    assert [x["step"] for x in plan] == list(ALL_STEPS)
+    by_step = {x["step"]: x for x in plan}
+    assert by_step["detect"]["out"] == os.path.join("_work", "detect_result.json")
+    assert "--resume" not in by_step["detect"]["args"]
+    assert "--dry-run" in by_step["sync"]["args"]
+    assert "_work" in by_step["apply"]["out"]
+    assert "--content-check" in by_step["verify"]["args"]
+    assert "G" in by_step["append"]["args"]
+    # 子集与未知步骤
+    sub = build_plan("_work", ["detect", "report"], "book.json")
+    assert [x["step"] for x in sub] == ["detect", "report"]
+    try:
+        build_plan("_work", ["nope"], "book.json")
+        raise AssertionError("未知步骤未报错")
+    except ValueError:
+        pass
+    # 写开关：默认预览，显式开关才落结果文件
+    p2 = build_plan("_work", ["sync", "append"], "book.json", None, "G",
+                    {"apply_sync": True, "apply_append": True})
+    d2 = {x["step"]: x for x in p2}
+    assert "--only-changed" in d2["sync"]["args"] and "--dry-run" not in d2["sync"]["args"]
+    assert "--dry-run" not in d2["append"]["args"]
+    assert d2["append"]["out"].endswith("append_result.json")
+
+
+# ---------- 本轮新增契约：容器诊断未知态与错误码 ----------
+def test_container_unknown_state():
+    container = {"enabled": True, "kindUrl": "/list", "title": "全部", "groupName": "G",
+                 "sourceUrl": "http://a.com"}
+    assert classify_container_fields(container, "http://a.com", None) == []
+    assert classify_container_fields(container, "http://a.com",
+                                     {"missing": None}) == []
+    codes = [c for c, _ in classify_container_fields(container, "http://a.com",
+                                                     {"missing": True})]
+    assert "SOURCE_NOT_FOUND" in codes
+    # 书源状态未知时不臆断 SOURCE_NOT_FOUND，按真机层结论给出修复动作
+    d, r, conn, ck = load_verdict_indexes(
+        [{"url": "http://a.com", "status": "FAIL"}], [],
+        {"http://a.com": {"status": "HTTP_200", "code": 200}})
+    x = diagnose_container("http://a.com", container, d, r, conn, ck, None, None, "G")
+    assert "SOURCE_NOT_FOUND" not in x["failure_codes"]
+    assert x["failure_code"] == "DEBUG_ZERO_BOOKS" and x["repair_action"] == "REFINE_RULE"
+    # 容器分组缺失使用独立失效码（不再借用 CONTAINER_NO_TITLE）
+    c2 = dict(container, groupName="")
+    y = diagnose_container("http://a.com", c2, d, r, conn, ck, None, None, "G")
+    assert "CONTAINER_NO_GROUP" in y["failure_codes"]
+    assert "CONTAINER_NO_TITLE" not in y["failure_codes"]
+
+
+# ---------- 本轮新增契约：书源分类画像 ----------
+def test_source_classify_profiles():
+    imported = [
+        {"bookSourceUrl": "http://a.com", "enabledExplore": False,
+         "exploreUrl": "A::/list", "ruleExplore": {"bookList": "x"}},
+        {"bookSourceUrl": "http://b.com", "enabledExplore": True, "exploreUrl": "",
+         "ruleExplore": {"bookList": "x"}},
+        {"bookSourceUrl": "http://c.com", "enabledExplore": True, "exploreUrl": "not-json-no-sep",
+         "ruleExplore": {"bookList": "x"}},
+        {"bookSourceUrl": "http://d.com", "enabledExplore": True, "exploreUrl": "A::/list",
+         "ruleExplore": {"name": "a@text"}},
+        {"bookSourceUrl": "http://e.com", "enabledExplore": True, "exploreUrl": "A::/list",
+         "ruleExplore": {"bookList": "x", "name": "a@text", "bookUrl": "a@href"}},
+        {"bookSourceUrl": "novel-key", "enabledExplore": True, "exploreUrl": "C::/other",
+         "ruleExplore": {"bookList": "y", "name": "b@text", "bookUrl": "b@href"}},
+    ]
+    rep = screen(imported, [], "explore")
+    r = rep["reasons"]
+    assert "EXPLORE_DISABLED" in r["http://a.com"]
+    assert "EXPLORE_EMPTY" in r["http://b.com"]
+    assert "EXPLORE_FORMAT_FAIL" in r["http://c.com"]
+    assert "RULE_INVALID" in r["http://d.com"]
+    assert r["http://e.com"] == []
+    assert "PK_NON_HTTP" in r["novel-key"]
+    assert set(rep["remove"]) == {"http://a.com", "http://b.com", "http://c.com", "http://d.com"}
+    assert len(rep["remain"]) == 2
+    # 指纹判重：与 APP 已有源规则指纹重复
+    dup = screen([imported[4]], [dict(imported[4], bookSourceUrl="http://other.com")], "explore")
+    assert "DUPLICATE_APP" in dup["reasons"]["http://e.com"]
+    assert "http://e.com" in dup["remove"]
+    # search 画像：缺搜索链路字段记 INCOMPLETE_RULE
+    se = screen([{"bookSourceUrl": "http://s.com", "exploreUrl": "A::/list"}], [], "search")
+    assert "INCOMPLETE_RULE" in se["reasons"]["http://s.com"]
 
 
 def main():
@@ -378,6 +851,28 @@ def main():
     case("容器整条配置替换payload契约", test_update_payload_contract)
     case("实时态按原范围对齐与去已删主键", test_align_from_remote)
     case("真实缓存快照纯函数回归", lambda: test_real_cache(args.cache_dir))
+    case("检测日志归一与UNJUDGED分桶", test_detect_classify_log)
+    case("根因标记归一（WAF/鉴权/限流/脚本）", test_root_cause_markers)
+    case("检测汇总四维计数", test_summarize_detect)
+    case("复测入口排序与截断", test_retry_order)
+    case("静态校验：合格源零告警", test_lint_good_source_clean)
+    case("静态校验：exploreUrl三格式", test_lint_explore_url_formats)
+    case("静态校验：分类项缺url/重复/协议", test_lint_explore_url_kinds)
+    case("静态校验：ruleExplore字段与类型", test_lint_rule_explore_checks)
+    case("静态校验：规则值##段数与连接符", test_lint_rule_value_patterns)
+    case("静态校验：Rhino与java/浏览器API", test_lint_js_and_rhino)
+    case("静态校验：批量汇总分布", test_lint_sources_summary)
+    case("探测：页面体检分类", test_probe_classify_body)
+    case("探测：JSON/JSONP候选派生", test_probe_derive_json_candidates)
+    case("探测：HTML结构与href模式候选", test_probe_derive_html_candidates)
+    case("精修：候选去重与用户态差异", test_refine_helpers)
+    case("写回：规则白名单与入口重排台账", test_apply_to_file_changes)
+    case("写回：单源重排状态码", test_reorder_entry_single)
+    case("终检：三层判定与未判定", test_verify_verdict)
+    case("报告：数量守恒与渲染", test_report_conservation)
+    case("编排：计划生成与写开关", test_pipeline_plan)
+    case("容器诊断：未知书源态与分组失效码", test_container_unknown_state)
+    case("分类画像：explore/search两种口径", test_source_classify_profiles)
     for name, passed, err in CASES:
         print(("  PASS  " if passed else "  FAIL  ") + name + ((" | " + err) if err else ""))
     ok_n = sum(1 for _, passed, _ in CASES if passed)

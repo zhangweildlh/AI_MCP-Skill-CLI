@@ -24,5 +24,19 @@
     "container_batch_size": 50,
     "detect_batch_pause_sec": 0.2
   },
+  "fix": {
+    "_说明": "精修的默认门槛，命令行参数优先：min_books 为候选达标所需的最少实测书籍数（默认 1）；best_of 为凑齐 N 个达标候选后择优（默认 1=首个达标即用）。",
+    "min_books": 1,
+    "best_of": 1
+  },
+  "lint": {
+    "_说明": "静态校验控制台最多打印的问题条数；完整问题清单落 --out 的 JSON。",
+    "max_print": 20
+  },
+  "pipeline": {
+    "_说明": "explore_pipeline.py 的写开关，默认全部只出预览；置 true 等价于命令行 --apply-sync / --apply-append，属写手机端操作，须先经人工确认并配合破坏性门使用。",
+    "apply_sync": false,
+    "apply_append": false
+  },
   "_python": "所有脚本用当前 Python 解释器运行（形如 python <脚本名>.py）；解释器路径与依赖由本机自行管理，脚本只依赖标准库。"
 }

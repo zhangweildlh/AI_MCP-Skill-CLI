@@ -58,8 +58,14 @@ def main():
     p.add_argument("--batch-size", type=int, default=50)
     p.add_argument("--pause", type=float, default=0.3)
     p.add_argument("--dry-run", action="store_true", help="只输出待剔除清单，不删除")
+    p.add_argument("--apply", action="store_true", help="显式确认执行剔除（与 --dry-run 互斥）")
+    p.add_argument("--allow-destructive", action="store_true",
+                   help="破坏性门：真正删除容器必须显式开启（须与 --apply 同用）")
     p.add_argument("--out", help="结果输出路径")
     args = p.parse_args()
+
+    if args.dry_run and args.apply:
+        raise SystemExit("DRY_RUN_CONFLICT: --dry-run 与 --apply 不可同时使用")
 
     local = load_json(args.file)
     if isinstance(local, dict):
@@ -103,6 +109,17 @@ def main():
                        "to_delete": to_delete, "rows": rows}, args.out)
             note("SAVED:", args.out)
         return
+    if not args.apply or not args.allow_destructive:
+        # 破坏性门：容器剔除不可静默执行，须显式 --apply 且 --allow-destructive
+        note("PREVIEW_ONLY: 未删除。待剔除 %d 条，请审查后以 --apply --allow-destructive 重跑"
+             % len(to_delete))
+        if args.out:
+            dump_json({"before_total": before_total, "dry_run": True,
+                       "blocked_by_gate": True, "recheck_live": args.recheck_live,
+                       "verdict_dist": verdict_dist,
+                       "to_delete": to_delete, "rows": rows}, args.out)
+            note("SAVED:", args.out)
+        raise SystemExit("NEEDS_ALLOW_DESTRUCTIVE: 容器剔除须同时显式加 --apply --allow-destructive")
 
     # api.md 要求 delete_explore_container.ids 为原生 JSON 整数数组
     ids = [int(x["id"]) for x in to_delete if x.get("id") is not None]

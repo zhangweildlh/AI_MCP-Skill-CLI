@@ -2,9 +2,10 @@
 """阶段2：聚焦多入口复测（按根因跳过站点侧不可修项，只输出技术字段）。
 
 与 retry_entries.py 的差异：
-- 按 --skip-reasons 过滤 NETWORK_RESET/EMPTY_DOWNLOAD_LINK/ERROR_PAGE 等站点拒绝项，
-  避免对不可修源反复做多入口实测；
-- 遇站点网络拒绝立即终止该源后续入口；
+- 按 --skip-reasons 过滤 NETWORK_RESET/EMPTY_DOWNLOAD_LINK/ERROR_PAGE/WAF_BLOCK 等
+  站点拒绝项，避免对不可修源反复做多入口实测；
+- 遇站点网络拒绝或人机校验立即终止该源后续入口；遇限流同样终止，避免继续撞击；
+- 入口排序为通用启发式（真实分类页优先、首页/推荐后置），不针对任何站点；
 - 控制台只打印 URL、入口序号、书数与根因，不打印分类标题或书名；
 - 输出结构与 retry_entries.py 兼容（retry_status=PASS_BY_REORDER / STILL_FAIL）。
 
@@ -22,11 +23,35 @@ from common import (load_json, dump_json, parse_kinds, kind_urls, count_books,
                     add_progress_args, Progress)
 from mcp_client import MCP
 
+# 通用排序启发式（仅影响尝试顺序，不改变候选集合）
+TITLE_HINTS_FIRST = ("分类", "排行", "全部", "列表", "最新", "书库", "完本")
+URL_HINTS_FIRST = ("list", "category", "fenlei", "sort", "rank", "class", "booklist", "top")
+URL_HINTS_LAST = ("/index", "/home", "/main")
+TITLE_HINTS_LAST = ("首页", "推荐")
+# 命中即终止该源后续入口（站点拒绝/人机校验/限流，继续撞击无收益）
+STOP_REASONS = ("RATE_LIMITED",)
+
 
 def rank_entry(c):
-    """首页/推荐类入口后置，优先真实分类页。"""
-    t = c[0]
-    return 1 if any(w in t for w in ("首页", "推荐")) else 0
+    """入口排序键：真实分类页在前，首页/推荐在后；返回分值（越小越先试）。"""
+    title = str(c[0] or "") if len(c) > 0 else ""
+    url = str(c[1] or "").lower() if len(c) > 1 else ""
+    score = 0
+    if any(w in title for w in TITLE_HINTS_LAST):
+        score += 2
+    if any(w in title for w in TITLE_HINTS_FIRST):
+        score -= 1
+    if any(w in url for w in URL_HINTS_FIRST):
+        score -= 1
+    if any(w in url for w in URL_HINTS_LAST):
+        score += 1
+    return score
+
+
+def order_entries(cands, max_entries):
+    """稳定排序后截断：同分保持原 exploreUrl 声明顺序。"""
+    ordered = sorted(cands, key=rank_entry)
+    return ordered[:max_entries] if max_entries and max_entries > 0 else ordered
 
 
 def main():
@@ -38,7 +63,8 @@ def main():
     p.add_argument("--timeout", type=int, default=25)
     p.add_argument("--eval-timeout", type=int, default=45)
     p.add_argument("--skip-reasons", nargs="+",
-                   default=["NETWORK_RESET", "EMPTY_DOWNLOAD_LINK", "ERROR_PAGE", "BAD_URL_SCHEME"],
+                   default=["NETWORK_RESET", "EMPTY_DOWNLOAD_LINK", "ERROR_PAGE",
+                            "BAD_URL_SCHEME", "WAF_BLOCK"],
                    help="根因命中即跳过复测（站点侧不可修）")
     p.add_argument("--pause", type=float, default=0.15)
     add_progress_args(p)
@@ -64,11 +90,12 @@ def main():
             continue
         kinds, fmt = parse_kinds(s, mcp=m, eval_timeout=args.eval_timeout)
         cands = kind_urls(kinds, r["url"])
-        cands.sort(key=rank_entry)
-        cands = cands[:args.max_entries]
+        cands = order_entries(cands, args.max_entries)
         best = None
         reasons = []
+        tried = 0
         for ti, (title, ku) in enumerate(cands, 1):
+            tried = ti
             dr = m.call("debug_source", {"url": r["url"], "key": "::" + ku,
                                          "timeoutSec": args.timeout}, retries=1, backoff=0.5)
             cnt = count_books(dr.get("text", ""))
@@ -79,10 +106,11 @@ def main():
                 best = {"title": title, "url": ku, "books": cnt}
             if reason and reason != "UNKNOWN":
                 reasons.append(reason)
-            if is_unfixable_reason(reason):
+            if is_unfixable_reason(reason) or reason in STOP_REASONS:
                 break
             time.sleep(args.pause)
         rec = dict(r)
+        rec["entries_tested"] = tried
         rec["retry_best"] = best
         rec["retry_reasons"] = sorted(set(reasons))
         rec["retry_status"] = "PASS_BY_REORDER" if best else "STILL_FAIL"
@@ -91,6 +119,8 @@ def main():
     prog.done()
     dump_json(out, args.out)
     note("RETRY_FOCUSED_SUMMARY:", dict(Counter(x["retry_status"] for x in out)))
+    note("RETRY_FOCUSED_REASONS:", dict(Counter(
+        reason for x in out for reason in (x.get("retry_reasons") or []))))
     note("PASS_BY_REORDER_URLS:", [x["url"] for x in out if x["retry_status"] == "PASS_BY_REORDER"])
     note("SAVED:", args.out)
 
