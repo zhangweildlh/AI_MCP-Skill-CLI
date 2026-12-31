@@ -80,7 +80,7 @@ python -u retry_focused.py --in _work/detect_result.json --sources _work/sources
 
 聚焦分流：网络重置、空下载链接、错误页、缺协议与站点防护拦截（`WAF_BLOCK`）属站点侧不可修，直接跳过复测；无入口可测者不进入复测；复测命中限流（`RATE_LIMITED`）即终止该源后续入口。
 
-入口排序：候选入口按启发式重排后截断至 `--max-entries`——标题含分类、排行、全部、列表、最新、书库、完本者优先，URL 含 list、category、sort、rank、class、booklist、top 者优先，首页类入口靠后；排序稳定，不改变候选集合。
+入口排序：候选入口按启发式重排后截断至 `--max-entries`——标题含分类、排行、全部、列表、最新、书库、完本者优先，URL 含 list、category、sort、rank、class、booklist、top 者优先，首页与接口/静态资源类地址（`/api/`、`.json` 等）靠后；排序稳定，不改变候选集合。
 
 验证信号：输出入口重排通过数与仍失败数，`RETRY_FOCUSED_REASONS` 给出复测根因分布；前者进入写回清单，后者按投入产出比决定是否进入阶段 3。
 
@@ -93,7 +93,7 @@ python -u refine.py --in _work/candidates.json --sources _work/sources.json \
     --out _work/refine_result.json --timeout 35 --checkpoint-every 10 --max-seconds 3600
 ```
 
-探测脚本在 App 的 JS 环境抓取分类页并做页面体检：识别 HTML / JSON / JSONP / 空响应与站点防护页，统计类名频次、链接数量、href 路径模式与重复块级容器，自动派生候选发现规则（HTML 结构候选与 `@json:` 候选双通道）；只输出结构与规则，不摘录任何书名或正文。精修脚本逐候选写入实时源并实测：候选去重，阈值 `--min-books`（默认 1 本）达标才采用，`--best-of N` 凑齐 N 个达标候选后择优；只处理指定源用 `--only-url`，只看候选池不写手机端用 `--dry-run`。全部失败时回滚原规则并读回核验复原，回滚失败或用户态出现差异时以非零退出码终止。
+探测脚本在 App 的 JS 环境抓取分类页并做页面体检：识别 HTML / JSON / JSONP / 空响应与站点防护页，统计类名频次、链接数量、href 路径模式与重复块级容器，自动派生候选发现规则（HTML 结构候选与 `@json:` 候选双通道）；派生候选先经离线迷你引擎 `rule_sim.py` 预验（条目数、好链占比、书名像样度质量门），「确定差」候选不出探测阶段；App 抓取失败时降级为本机直探（移动 UA、只产候选）。只输出结构与规则，不摘录任何书名或正文。精修脚本逐候选写入实时源并实测：候选按预验结果稳定重排（确定差候选剔除），派生为空时注入 `ruleSearch` 同构候选（发现页与搜索结果页常为同一套模板）；阈值 `--min-books`（默认 1 本）达标才采用，`--best-of N` 凑齐 N 个达标候选后择优；只处理指定源用 `--only-url`，只看候选池不写手机端用 `--dry-run`。全部失败时回滚原规则并读回核验复原，回滚失败或用户态出现差异时以非零退出码终止。
 
 允许人工补充候选：编辑 `candidates.json` 中对应源的附加候选字段后重跑精修；补充内容仍须结构驱动，不针对特定书源。
 

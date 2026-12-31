@@ -22,7 +22,7 @@ import re
 import sys
 from collections import Counter
 
-from common import classify_explore, dump_json, load_json, parse_title_url
+from common import classify_explore, dump_json, lenient_json, load_json, parse_title_url
 
 # ---------- 规则字段与引擎事实 ----------
 EXPLORE_RULE_FIELDS = ("bookList", "name", "author", "intro", "kind",
@@ -232,6 +232,39 @@ def _extract_script(eu):
     return ""
 
 
+# 接口/静态资源类地址：直接 GET 往往拿不到列表页，提示考虑 method/body 选项
+_API_URL_RE = re.compile(
+    r"\.(?:json|js|css|png|jpe?g|gif|svg|ico|xml|txt)(?:$|\?)|"
+    r"/api/|/ajax/|/proxy/", re.I)
+
+
+def _check_kind_entries(add, arr):
+    """JSON 数组分类条目校验（严格与宽松解析共用）。"""
+    seen = set()
+    for i, item in enumerate(arr):
+        path = "exploreUrl[%d]" % i
+        if not isinstance(item, dict):
+            add("error", "EXPLORE_KIND_NOT_OBJECT", path,
+                "分类项不是对象（实际 %s）" % type(item).__name__)
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if not title:
+            add("warning", "EXPLORE_KIND_NO_TITLE", path, "分类项缺 title")
+        if not url:
+            add("error", "EXPLORE_KIND_NO_URL", path, "分类项缺 url")
+            continue
+        if url.lower().startswith("javascript:"):
+            add("warning", "EXPLORE_KIND_BAD_SCHEME", path, "分类 url 为 javascript: 协议")
+        if _API_URL_RE.search(url):
+            add("warning", "EXPLORE_KIND_API_HINT", path,
+                "分类 url 像接口/静态资源地址，直连 GET 可能拿不到列表页；"
+                "实测空列表时考虑 method/body/headers 等 URL 选项")
+        if url in seen:
+            add("warning", "EXPLORE_KIND_DUP_URL", path, "分类 url 重复：%s" % url)
+        seen.add(url)
+
+
 def lint_explore_url(source):
     """返回 issue 列表；每条为 dict(type/severity/path/msg)。"""
     issues = []
@@ -267,8 +300,24 @@ def lint_explore_url(source):
         try:
             json.loads(eu)
         except Exception as e:
+            arr = lenient_json(eu)
+            if isinstance(arr, list) and arr:
+                add("warning", "EXPLORE_URL_JSON_LENIENT", "exploreUrl",
+                    "exploreUrl 呈 JSON 形态但非严格 JSON（%s）；宽松解析可出 %d 项，"
+                    "建议规范化为标准 JSON 以免部分版本解析失败" % (str(e)[:60], len(arr)))
+                _check_kind_entries(add, arr)
+                return issues
             add("error", "EXPLORE_URL_JSON_PARSE", "exploreUrl",
                 "exploreUrl 呈 JSON 形态但解析失败：%s" % e)
+            return issues
+
+    if fmt == "JSON_LENIENT":
+        arr = lenient_json(eu)
+        if isinstance(arr, list) and arr:
+            add("warning", "EXPLORE_URL_JSON_LENIENT", "exploreUrl",
+                "exploreUrl 呈 JSON 形态但非严格 JSON（无引号 key/单引号/尾逗号）；"
+                "宽松解析可出 %d 项，建议规范化为标准 JSON 以免部分版本解析失败" % len(arr))
+            _check_kind_entries(add, arr)
             return issues
 
     if fmt == "JSON_ARRAY":
@@ -283,25 +332,7 @@ def lint_explore_url(source):
         if not arr:
             add("error", "EXPLORE_URL_EMPTY_ARRAY", "exploreUrl", "JSON 数组为空")
             return issues
-        seen = set()
-        for i, item in enumerate(arr):
-            path = "exploreUrl[%d]" % i
-            if not isinstance(item, dict):
-                add("error", "EXPLORE_KIND_NOT_OBJECT", path,
-                    "分类项不是对象（实际 %s）" % type(item).__name__)
-                continue
-            title = str(item.get("title") or "").strip()
-            url = str(item.get("url") or "").strip()
-            if not title:
-                add("warning", "EXPLORE_KIND_NO_TITLE", path, "分类项缺 title")
-            if not url:
-                add("error", "EXPLORE_KIND_NO_URL", path, "分类项缺 url")
-                continue
-            if url.lower().startswith("javascript:"):
-                add("warning", "EXPLORE_KIND_BAD_SCHEME", path, "分类 url 为 javascript: 协议")
-            if url in seen:
-                add("warning", "EXPLORE_KIND_DUP_URL", path, "分类 url 重复：%s" % url)
-            seen.add(url)
+        _check_kind_entries(add, arr)
         return issues
 
     # TITLE_URL 多行文本
