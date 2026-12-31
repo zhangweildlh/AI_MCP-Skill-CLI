@@ -29,6 +29,10 @@ TITLE_HINTS_FIRST = ("分类", "排行", "全部", "列表", "最新", "书库",
 URL_HINTS_FIRST = ("list", "category", "fenlei", "sort", "rank", "class", "booklist", "top")
 URL_HINTS_LAST = ("/index", "/home", "/main")
 TITLE_HINTS_LAST = ("首页", "推荐")
+# 功能页/噪声标题：真机实证（废文网「我要签到」占据首入口）——这类入口不是书单页，
+# 排到末尾仍保留可测（部分站的功能页也挂书单）
+TITLE_HINTS_LAST += ("签到", "登录", "注册", "收藏", "书架", "充值", "会员", "帮助", "客服",
+                     "反馈", "关于", "联系", "公告", "任务", "福利", "app下载", "客户端")
 # 接口/静态资源类地址不像「可浏览的列表页」（吸收 iatneh _NON_PAGE_RE 思路）：
 # 探测价值低于 HTML 列表页，排序靠后，但保留可测（部分接口直接返回 JSON 书单）
 NON_PAGE_RE = re.compile(

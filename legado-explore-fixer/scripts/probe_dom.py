@@ -27,7 +27,7 @@ from collections import Counter
 from mcp_client import MCP
 from common import (load_json, dump_json, base_parser, parse_kinds, kind_urls,
                     find_source, extract_eval_result, note, add_progress_args, Progress,
-                    WAF_MARKERS)
+                    WAF_MARKERS, parse_url_options)
 from rule_sim import preflight as sim_preflight
 
 BLOCK_TAGS = ("div", "ul", "ol", "table", "tbody", "tr", "li", "dl", "dd")
@@ -249,22 +249,33 @@ _MOBILE_UA = ("Mozilla/5.0 (Linux; Android 12; M2102K1C) AppleWebKit/537.36 "
 
 
 def _local_fetch_candidates(url, html_limit):
-    """本机直探降级：urllib GET（移动 UA、15s 超时、不走系统代理）→ 派生候选 + 预验。
+    """本机直探降级：按入口 URL 的选项段发请求（method/body/headers/charset，
+    移动 UA 兜底、15s 超时、不走系统代理）→ 派生候选 + 预验。
 
     仅在 App JS 环境抓取失败时触发；只产候选不产结论。失败返回 None。
     """
     import urllib.request
+    import urllib.parse
     try:
+        spec = parse_url_options(url)
+        target = spec["url"]
+        data = None
+        headers = dict(spec["headers"])
+        headers.setdefault("User-Agent", _MOBILE_UA)
+        if spec["body"]:
+            body = spec["body"].replace("{{key}}", "").replace("{{page}}", "1")
+            headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+            data = body.encode(spec["charset"] or "utf-8", "replace")
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        req = urllib.request.Request(url, headers={"User-Agent": _MOBILE_UA})
+        req = urllib.request.Request(target, data=data, headers=headers,
+                                     method=spec["method"])
         with opener.open(req, timeout=15) as resp:
             raw = resp.read(200000)
-        for enc in ("utf-8", "gbk"):
-            try:
-                html = raw.decode(enc)
-                break
-            except Exception:
-                html = raw.decode("utf-8", "replace")
+        enc = spec["charset"] or "utf-8"
+        try:
+            html = raw.decode(enc)
+        except Exception:
+            html = raw.decode("utf-8", "replace")
         html = html[:html_limit]
         cands = derive_candidates(html)
         if not cands:
@@ -336,6 +347,12 @@ def main():
                "all_kind_urls": all_urls, "html_len": 0, "a_count": 0,
                "top_blocks": [], "skeleton": "", "candidates": [],
                "extra_candidates": [], "body": {}, "error": ""}
+        # 规则形态标签：bookList 为脚本/模板型时，结构反推与同构候选天然无效，
+        # 剩余失败应归「站点运行时类」而非选择器类
+        rule = s.get("ruleExplore") or {}
+        bl = str((rule.get("bookList") if isinstance(rule, dict) else "") or "")
+        rec["runtime_kind"] = ("script" if (bl.startswith(("<js>", "@js:")) or "{{" in bl)
+                               else "declarative")
         if not ku:
             rec["error"] = "NO_KIND_URL"
             out.append(rec)

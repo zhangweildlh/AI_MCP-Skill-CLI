@@ -23,7 +23,8 @@ from common import (classify_detect_log, classify_explore, container_admission_v
                     container_count, container_coverage, container_prune_verdict,
                     existing_container_recheck_plan, eval_page_expr, extract_js_urls,
                     has_group, is_unfixable_reason, lenient_json, load_verdict_indexes,
-                    parse_container_rows, parse_kinds, resolve_url, root_cause,
+                    parse_container_rows, parse_kinds, parse_url_options, resolve_url,
+                    root_cause, loads_lax, split_url_options,
                     status_bucket, summarize_detect, url_boundary_report,
                     UNFIXABLE_CAUSES)
 from align_file_from_web import align_from_remote
@@ -980,6 +981,52 @@ def test_rank_entry_non_page_downweight():
     assert ordered[0] == html_page and len(ordered) == 2
 
 
+# ---------- 本轮吸收（v1.3.0）：URL 选项解析 / 噪声入口降权 ----------
+def test_split_url_options():
+    # 标准 JSON 选项
+    url, opts = split_url_options('https://a.com/api,{"method":"POST","body":"k=1","charset":"gbk"}')
+    assert url == "https://a.com/api" and opts["method"] == "POST" and opts["charset"] == "gbk"
+    # GSON 宽松：裸键名 + 单引号 + 裸字符串值 + 尾逗号
+    url2, opts2 = split_url_options("https://a.com/x,{method:POST,body:'k=1',}")
+    assert url2 == "https://a.com/x" and opts2["method"] == "POST" and opts2["body"] == "k=1", opts2
+    # URL query 含逗号不误切：末尾配平 {...} 才是选项段
+    url3, opts3 = split_url_options("https://a.com/s?k=a,b&tag={x}")
+    assert url3 == "https://a.com/s?k=a,b&tag={x}" and opts3 == {}
+    # 语法成立内容不可读：仍然摘除（带着 ,{...} 发请求必然 404）
+    url4, opts4 = split_url_options("https://a.com/p,{invalid json here}")
+    assert url4 == "https://a.com/p" and opts4 == {}
+    # loads_lax 裸键名
+    assert loads_lax("{Referer:''}") == {"Referer": ""}
+    assert loads_lax("not json") is None
+
+
+def test_parse_url_options_request():
+    spec = parse_url_options(
+        'https://a.com/pc,{"method":"POST","body":"cate=1&page={{page}}",'
+        '"charset":"gbk","headers":{"Referer":"https://a.com/"}}')
+    assert spec["url"] == "https://a.com/pc"
+    assert spec["method"] == "POST" and spec["body"] == "cate=1&page={{page}}"
+    assert spec["charset"] == "gbk" and spec["headers"]["Referer"] == "https://a.com/"
+    # headers 为 JS 对象字符串形态（真实源常见）
+    spec2 = parse_url_options("https://a.com/x,{\"headers\":\"{Referer:''}\"}")
+    assert spec2["headers"]["Referer"] == ""
+    # body 为对象时序列化为 JSON
+    spec3 = parse_url_options('https://a.com/x,{"body":{"a":1}}')
+    assert spec3["method"] == "POST" and spec3["body"] == '{"a": 1}'
+    # 无选项段按 GET
+    spec4 = parse_url_options("https://a.com/plain")
+    assert spec4["method"] == "GET" and spec4["url"] == "https://a.com/plain"
+
+
+def test_rank_entry_noise_title_downweight():
+    noise = ("我要签到", "https://a.com/qiandao")
+    real = ("正剧", "https://a.com/books?withTag=1&page=1")
+    assert rank_entry(noise) > rank_entry(real)
+    # 噪声靠后但仍保留可测
+    ordered = order_entries([noise, real], 4)
+    assert ordered[0] == real and len(ordered) == 2
+
+
 def main():
     p = argparse.ArgumentParser(description="离线回归自检（无需手机端在线）")
     p.add_argument("--cache-dir", default="_work", help="真实快照缓存目录")
@@ -1029,6 +1076,9 @@ def main():
     case("精修：同构候选与预验重排", test_refine_search_rule_candidate_and_preflight_rank)
     case("静态校验：宽松告警与接口提示", test_lint_lenient_and_api_hint)
     case("复测：接口地址降权", test_rank_entry_non_page_downweight)
+    case("URL选项解析与GSON宽松对齐", test_split_url_options)
+    case("请求规格构造（method/body/headers）", test_parse_url_options_request)
+    case("复测：噪声入口标题降权", test_rank_entry_noise_title_downweight)
     for name, passed, err in CASES:
         print(("  PASS  " if passed else "  FAIL  ") + name + ((" | " + err) if err else ""))
     ok_n = sum(1 for _, passed, _ in CASES if passed)
