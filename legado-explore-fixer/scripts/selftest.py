@@ -341,6 +341,15 @@ def _env_endpoint():
     finally:
         os.environ.pop("LEGADO_MCP_URL", None)
         os.environ.pop("LEGADO_MCP_TOKEN", None)
+    # 无令牌场景：Authorization 必须回退为空串（None 会让 urllib 填头部时抛 TypeError）
+    os.environ["LEGADO_MCP_URL"] = "http://example.invalid:1236/mcp"
+    try:
+        url, tok = load_endpoint("")
+        assert url == "http://example.invalid:1236/mcp", url
+        assert isinstance(tok, str) and tok == "", repr(tok)
+    finally:
+        os.environ.pop("LEGADO_MCP_URL", None)
+        os.environ.pop("LEGADO_MCP_TOKEN", None)
 
 
 def _env_web():
