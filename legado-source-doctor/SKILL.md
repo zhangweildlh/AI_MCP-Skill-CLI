@@ -2,7 +2,7 @@
 name: legado-source-doctor
 description: 阅读（Legado）书源批量体检与自动精修的端到端执行技能：基于 Web/MCP 双服务协同，对书源集合文件或手机端实时书源执行「预筛 + 五链路实测（搜索/详情/目录/正文/JS-规则-正则）+ 规则自动精修 + 真机复验 + 回写与失效源处置」自闭环，并产出数量守恒与证据链报告。关键词：书源体检、书源校验、书源精修、书源修复、验源、修源、失效书源、五链路、check_source、debug_source、书源回写、书源清理。当用户说「批量校验书源」「修一下失效书源」「验源/修源」时触发，或提交书源 JSON、书源目录要求体检时触发。适用于 Legado 书源批量治理与自动修复场景。不适用于单站从零编写新书源、订阅源或朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.3.3"
+  version: "1.3.4"
 ---
 
 # Legado 书源批量体检与自动精修（legado-source-doctor）
@@ -76,7 +76,7 @@ metadata:
 精修与回写环节的硬约束：
 
 1. **真机硬门**：任何补丁必须经 `debug_source` 四链路全绿才保留，否则立即回滚原源；`verify_strict` 开启（默认）时日志给出统计还必须满足书籍总数 > 0、章节数 > 1；每源最多 `max_fix_rounds` 个候选。
-2. **保态红线**：写回以 Web 实时源为基底，只覆盖补丁指定的技术字段；用户态 6 字段（`enabled`、`enabledExplore`、`customOrder`、`weight`、`respondTime`、`bookSourceGroup`）逐条保留；提供 `--baseline` 批检前快照时先整库恢复这 6 个字段（撤销 `check_source` 写入的分组标记与响应耗时），写回后读回对照基线差异为 0。
+2. **保态红线**：写回以 Web 实时源为基底，只覆盖补丁指定的技术字段；用户态 6 字段（`enabled`、`enabledExplore`、`customOrder`、`weight`、`respondTime`、`bookSourceGroup`）逐条保留；提供 `--baseline` 批检前快照时先整库恢复这 6 个字段**外加 `bookSourceComment`**（撤销 `check_source` 写入的分组标记、响应耗时与 `// Error:` 注释污染），写回后读回对照基线差异为 0。
 3. **删除需显式授权**：`doctor_writeback.py` 默认只产出删除清单；须同时给出 `--delete-failed` 与 `--apply` 才执行删除，且支持 `--delete-allowlist` 限定范围。
 4. **未判定不冒充有效**：批次超时或未返回的源记 `UNJUDGED`，不计入通过、不自动删除。
 
@@ -107,7 +107,7 @@ metadata:
 1. 手机端阅读 App 已开启 Web 服务与 MCP 服务，二者端点可达。
 2. MCP 端点需 Bearer Token；可由 App 设置查看，或使用桥接配置文件（`--mcp-config` / `LEGADO_MCP_CONFIG`，JSON 内 `mcpServers.legado.url` 与 `headers.Authorization` 会被自动读取）。
 3. Web 端点可显式给出（`--web-url`），未给出时按 MCP 主机 + `web_port` 推导。
-4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 44/44 PASS`；不通过时不得进入批量执行。
+4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 46/46 PASS`；不通过时不得进入批量执行。
 5. 批检前用 Web `/getBookSources` 导出一份全量快照作为 `--baseline`；`check_source` 会给失效源写分组标记与响应耗时，回写阶段用它整库恢复用户态并做终检对照。
 
 ## 7. 红线与人工确认点

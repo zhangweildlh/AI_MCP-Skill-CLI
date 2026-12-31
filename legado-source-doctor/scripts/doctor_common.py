@@ -263,7 +263,7 @@ class LegadoWeb:
     def delete_book_sources(self, urls):
         if not urls:
             return []
-        res = self._req("/deleteBookSources", body=list(urls))
+        res = self._req("/deleteBookSources", body=delete_payload(urls))
         if not res.get("isSuccess"):
             raise RuntimeError("Web /deleteBookSources 失败: " + str(res.get("errorMsg")))
         return res.get("data") or []
@@ -317,6 +317,11 @@ def build_payload(remote_map, patches):
             changed.append(url)
         payload.append(upd)
     return payload, changed
+
+
+def delete_payload(urls):
+    """Web /deleteBookSources 的请求体：BookSource 对象数组（字符串数组会被 Gson 拒绝）。"""
+    return [{"bookSourceUrl": str(u)} for u in (urls or [])]
 
 
 def user_state(source):
