@@ -101,7 +101,7 @@ JS_INLINE_RE = re.compile(r"<js>(.*?)</js>", re.S)
 JS_PREFIX_RE = re.compile(r"^@js:", re.S)
 REGEX_LITERAL_RE = re.compile(r"/([^/\n\\]{1,200})/([gimsuy]{0,6})")
 DIV_TYPO_RE = re.compile(r"Math\.(?:floor|ceil|round|abs)\(\s*/\s*(\d+)\s*\)")
-UNGUARDED_INDEX_RE = re.compile(r"([A-Za-z_$][\w$.]*)\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]")
+UNGUARDED_INDEX_RE = re.compile(r"""([A-Za-z_$][\w$.]*|"[^"\n]*"|'[^'\n]*')\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]""")
 JAVA_CALL_RE = re.compile(r"\bjava\.(\w+)")
 
 REQUIRED_RULE_KEYS = {

@@ -38,22 +38,46 @@ LINE_NO_RE = re.compile(r"→\s*(\d+)\s*[│|]")
 RETRYABLE_CODES = ("NETWORK", "TIMEOUT", "CHANNEL_BUSY", "MCP_EXCEPTION")
 
 
-def classify_error(err):
-    """错误文本 → (error_code, subtype)。"""
+def _line_hints(line):
+    """从出错源码行提取可判定的规则形态（本地化错误文案无法区分时用）。"""
+    ln = line or ""
+    if re.search(r"Math\.(?:floor|ceil|round|abs)\(\s*/\s*\d+", ln):
+        return "REGEX_DIV_TYPO"
+    if "JSON.parse(" in ln:
+        return "JSON_SYNTAX"
+    if re.search(r"\.match\(.*\)\s*\[", ln):
+        return "NULL_ACCESS"
+    return ""
+
+
+def classify_error(err, line=""):
+    """错误文本（可带出错源码行）→ (error_code, subtype)。
+
+    真机 Rhino 对同一类 JS 缺陷会给出不同本地化文案（EcmaError/TypeError 与
+    EvaluatorException「返回的值无效」「语法错误」等）；文案不能区分时，以出错源码行的
+    规则形态（.match()[n] / JSON.parse( / Math.floor(/n)）作为亚型判据。
+    """
     e = err or ""
     if not e:
         return "EMPTY_RESULT", ""
+    hint = _line_hints(line)
     if "EcmaError" in e:
         sub = "GENERIC"
         if "null 的属性" in e or "undefined 的属性" in e:
             sub = "NULL_ACCESS"
         elif "Unexpected token" in e or "SyntaxError" in e:
             sub = "JSON_SYNTAX"
+        if sub == "GENERIC" and hint:
+            sub = hint
         return "JS_ECMASCRIPT", sub
     if "正则文字没有限制" in e or "正则表达式文字没有限制" in e:
         return "OTHER_EXCEPTION", "REGEX_DIV_TYPO"
     if "Unexpected token" in e or ("SyntaxError" in e and "JSON" in e):
         return "JS_ECMASCRIPT", "JSON_SYNTAX"
+    if hint:
+        if hint == "REGEX_DIV_TYPO":
+            return "OTHER_EXCEPTION", hint
+        return "JS_ECMASCRIPT", hint
     if "SelectorParseException" in e:
         return "CSS_SELECTOR", ""
     if "PathNotFoundException" in e or "InvalidPathException" in e:
@@ -89,7 +113,8 @@ def diagnose(text):
                 break
     errors = [m.group(1).strip()[:220] for m in ERR_RE.finditer(text)]
     err = errors[0] if errors else ""
-    code, subtype = classify_error(err)
+    src_line = next((ln.strip() for ln in text.splitlines() if "→" in ln), "")[:220]
+    code, subtype = classify_error(err, src_line)
     if not err:
         if detect_waf(text):
             code, subtype = "SITE_BLOCK", "WAF"
@@ -98,7 +123,6 @@ def diagnose(text):
     bc = re.search(r"◇书籍总数:(\d+)", text)
     cc = re.search(r"◇目录总数:(\d+)", text)
     ok = (last_stage == "content" and not err and "正文页解析完成" in text)
-    src_line = next((ln.strip() for ln in text.splitlines() if "→" in ln), "")[:220]
     m_no = LINE_NO_RE.search(src_line)
     return {"stage": last_stage, "error_code": code, "subtype": subtype,
             "error_detail": err, "error_lines": errors[:3],

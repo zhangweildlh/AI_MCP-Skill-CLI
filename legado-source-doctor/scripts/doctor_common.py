@@ -443,7 +443,7 @@ WAF_MARKERS = ("Verify Yourself", "验证码", "身份验证", "Just a moment", 
                "浏览器标识异常", "人机验证", "滑动验证")
 
 # 常见正文字段命中的字符集关键字（仅作提示，不替代真机 charset 选项）
-_GBK_RE = b"charset=[\"']?(gb2312|gbk|gb18030)"
+_GBK_RE = re.compile(rb"charset=[\"']?(gb2312|gbk|gb18030)")
 
 
 def host_of_url(url):

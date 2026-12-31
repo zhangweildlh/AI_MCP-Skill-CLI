@@ -29,9 +29,9 @@ from doctor_common import (LegadoMCP, LegadoWeb, dump_json, ensure_services, hos
                            load_config, load_json, note, probe_url_ex, set_path)
 from doctor_diagnose import diagnose  # noqa: E402
 
-MATCH_RE = re.compile(r"([A-Za-z_$][\w$.]*)\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]")
+MATCH_RE = re.compile(r"""([A-Za-z_$][\w$.]*|"[^"\n]*"|'[^'\n]*')\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]""")
 DIV_TYPO_RE = re.compile(r"Math\.(floor|ceil|round|abs)\(\s*/\s*(\d+)\s*\)")
-JSON_PARSE_RE = re.compile(r"JSON\.parse\(\s*([A-Za-z_$][\w$]*)\s*\)")
+JSON_PARSE_RE = re.compile(r"JSON\.parse\(\s*([^()]+?)\s*\)")
 JS_FIELDS = ("searchUrl", "exploreUrl", "loginCheckJs", "loginUi", "jsLib")
 RULE_FIELDS = ("ruleSearch", "ruleBookInfo", "ruleToc", "ruleContent", "ruleExplore")
 COMMON_SEARCH_PATHS = ["/search?keyword={{key}}", "/search?keywords={{key}}", "/search?key={{key}}",
@@ -138,19 +138,22 @@ def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=
     line = diag.get("source_line", "")
     allow = set(r.upper() for r in only_rules) if only_rules else set(ALL_RULES)
     cands = []
-    if "R1" in allow and code == "JS_ECMASCRIPT" and (
-            subtype in ("NULL_ACCESS", "GENERIC", "")
-            or "null 的属性" in detail or "undefined 的属性" in detail) \
-            and ("match(" in (line or "") or "match(" in (detail or "")):
+    r1_hit = subtype == "NULL_ACCESS" or (
+        subtype in ("", "GENERIC") and code == "JS_ECMASCRIPT"
+        and ("null 的属性" in detail or "undefined 的属性" in detail))
+    if "R1" in allow and r1_hit and ("match(" in (line or "") or "match(" in (detail or "")):
         p = apply_r1(src)
         if p:
             cands.append(("R1_JS_MATCH_GUARD", p))
-    if "R2" in allow and (subtype == "JSON_SYNTAX" or ("Unexpected token" in detail and "JSON" in (line + detail))):
+    r2_hit = subtype == "JSON_SYNTAX" or (
+        subtype == "" and "Unexpected token" in detail and "JSON" in (line + detail))
+    if "R2" in allow and r2_hit:
         p = apply_r2(src)
         if p:
             cands.append(("R2_JSON_TOLERANT", p))
-    if "R3" in allow and (subtype == "REGEX_DIV_TYPO" or "正则文字没有限制" in detail
-                          or "正则表达式文字没有限制" in detail):
+    r3_hit = (subtype == "REGEX_DIV_TYPO" or "正则文字没有限制" in detail
+              or "正则表达式文字没有限制" in detail)
+    if "R3" in allow and r3_hit:
         p = apply_r3(src)
         if p:
             cands.append(("R3_REGEX_DIV_TYPO", p))
