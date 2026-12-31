@@ -232,6 +232,21 @@ def derive_candidates(html, book_url_pattern=None):
     for tag in ("li", "dd", "tr"):
         if blocks.get(tag, 0) >= 5:
             add("%s@a" % tag, "a@text", "a@href")
+
+    # 6) 容器型变体：`X@a` 形态的 bookList 在不同引擎下末段语义有歧义
+    #    （下钻取 a 集合 vs 当属性），补一组「bookList 匹配容器本身、字段相对容器」
+    #    的变体候选（App 真机与离线预验各按自身语义择优，互为备份）。
+    container_variants = []
+    for rule in cands:
+        bl = str(rule.get("bookList") or "")
+        if bl.endswith("@a") and rule.get("bookUrl") == "a@href":
+            container = bl[:-2].rstrip(".") or "a"
+            variant = {"bookList": container, "name": "a@text", "bookUrl": "a@href"}
+            key = json.dumps(variant, ensure_ascii=False, sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                container_variants.append(variant)
+    cands.extend(container_variants)
     return cands[:MAX_CANDIDATES]
 
 

@@ -99,6 +99,21 @@ python -u refine.py --in _work/candidates.json --sources _work/sources.json \
 
 失败根因速查：网络重置或连接错误属站点侧不可修；错误页、无链接、下载链接为空属需登录或论坛页；列表有数量但书名为空说明选择器抓错元素；提示缺协议说明规则内 URL 拼接缺协议；命中人机验证、验证码或防护页记 `WAF_BLOCK`，不进入逆向与精修。
 
+### 2.4.1 浏览器取证通道（第三观测点，外部技能编排）
+
+App 抓取失败/空壳/CSR 疑似时，可启用本地有头浏览器作第三观测点（先死因归类后修复，避免在错误通道空转）：
+
+```bash
+python browser_probe.py --mode detect
+python browser_probe.py --mode drive --sources _work/sources.json --detect _work/detect_result.json --out _work/browser_probe
+python browser_probe.py --mode consume --out _work/browser_probe
+```
+
+- 探测不成立（宿主环境未装 chrome-devtools 技能或无可连接的有头浏览器）时输出 `BROWSER_PROBE_UNAVAILABLE` 并以退出码 0 结束——优雅降级，其余链路不受影响；成立时输出 `BROWSER_PROBE_READY`。
+- 取证产物（渲染 DOM 统计、原始响应特征、`render_kind`）用于**死因归类**：登录重定向=鉴权类归档、502/域名停放=站点侧不可修、原始 HTML 无结构而渲染 DOM 有结构=CSR（入口追加 `webView` 选项修复通道）。
+- 消费产物 `candidates_from_browser.json` 与探测候选同构，可并入精修链路实测；浏览器侧结论属候选，App 真机 `debug_source` 仍是唯一裁决。
+- 合规红线：登录墙/验证码不绕过。
+
 ### 2.5 阶段 4 写回权威文件
 
 ```bash
