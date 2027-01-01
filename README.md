@@ -22,7 +22,7 @@
 | 6 | `playwright-360chrome` | 2.0.0 | Playwright + 360Chromex 内核的浏览器自动化（导航/截图/抓取） |
 | 7 | `workbuddy-workspace-migration` | — | 工作区迁移/恢复丢失的 WorkBuddy 会话（位于 `Workbuddy专属/`） |
 | 8 | `chrome-devtools` | — | 通过 Chrome DevTools MCP 服务器驱动本地浏览器（Chrome / 360Chromex）调试、自动化、性能分析与网络检查（全局安装 `chrome-devtools-mcp`） |
-| 9 | `skill-forge` | 3.0.0 | 元技能双模：创建新 Skill + 校验既有 Skill 定义（合并原 skill-creator 与 skill-checker） |
+| 9 | `skill-forge` | 4.0.0 | 目录型元技能双模：创建新 Skill + 校验既有 Skill 定义（14 项借鉴资产 + 方案 A 条件式双输出） |
 | 10 | `multi-file-analysis` | — | 多文件解析、实体关系抽取、冲突/缺失识别，构建知识图谱 JSON |
 | 11 | `find-skill-to-xml` | 1.1.0 | 扫描目录发现 Skill 文件，生成标准 XML 技能标签清单 |
 | 12 | `promotion-writer` | — | 面向微信公众号/小红书的中文推广文案撰写 |
@@ -137,11 +137,11 @@
 
 ### 9. skill-forge（Skill 创建校验器 · 元技能双模）
 
-- **用途**：单文件元技能，兼具「创建新 Skill」与「校验既有 Skill 定义」双模能力——将模糊业务需求经"需求访谈 → 需求解析 → Skill 编写 → 自动校验"转化为合规 Skill 定义（Markdown），或对既有 Skill 做 11 维度全量合规校验并输出修正版。由原 `skill-creator` 与 `skill-checker` 合并而来（v3.0.0）。
+- **用途**：目录型元技能（v4.0.0），兼具「创建新 Skill」与「校验既有 Skill 定义」双模能力——将模糊业务需求经"需求访谈 → 骨架选择 → 需求解析 → Skill 编写 → 确定性门禁与 11 维度校验"转化为合规 Skill 定义，或对既有 Skill 做全维度合规校验并默认输出结构化报告与差异修改清单。由原 `skill-creator` 与 `skill-checker` 合并而来（v3.0.0），v4.0.0 升级为目录型并落地 14 项借鉴资产与方案 A。
 - **外部依赖 / 外部工具 / 外部需求**：
-  - **无外部工具 / 无外部依赖**：纯提示词流程技能，不调用 shell/MCP/API。
-  - 内置完整《Skill 定义标准规范》（frontmatter、11 维度校验、Markdown 语法强制规范、触发词五要素等）。
-- **备注**：交付物为符合标准的完整 Skill 定义；`max_content_length` 默认 15000 字符（可配 1000–50000），`strict_mode` 可选。
+  - **无第三方外部依赖**：`scripts/` 下三个纯标准库脚本（确定性快速门禁、差异清单生成器、动态质量镜与判据反评）；网页端按同等判据人工核对，不因缺少脚本执行环境而跳过门禁。
+  - 分层知识库：`references/` 五篇唯一权威（编写标准、11 维度 72 项校验标准、条件式报告模板、对照示例、渐进式加载与骨架决策树），`assets/skeletons/` 四种骨架模板。
+- **备注**：校验模式采用方案 A 条件式双输出——默认仅输出报告 + 差异修改清单，完全合规时仅输出「✅ 无需修改 Skill」，仅按显式要求展开完整修正版且默认不写盘；`max_content_length` 默认 15000 字符（可配 1000–50000），`strict_mode` 与 `output_full_revision` 可选。
 
 ### 10. multi-file-analysis（多文件分析 + 知识图谱构建）
 
@@ -229,7 +229,8 @@
 | **Chrome DevTools MCP（全局）** | chrome-devtools |
 | **Python + pip 包（python-docx/pypdf/openpyxl/requests）** | tender-review-kit、web-search、ref-material-writing（经 uv 环境） |
 | **系统命令（pdftotext / PowerShell / bash / node）** | tender-review-kit、find-skill-to-xml、playwright-360chrome |
-| **无任何外部依赖（纯提示词）** | skill-forge、multi-file-analysis、promotion-writer、file-structure-organizer、code-audit-consolidation、code-review-combo（子技能） |
+| **无任何外部依赖（纯提示词）** | multi-file-analysis、promotion-writer、file-structure-organizer、code-audit-consolidation、code-review-combo（子技能） |
+| **仅 Python 标准库（零第三方包）** | skill-forge（目录型，`scripts/` 三脚本） |
 
 ---
 
