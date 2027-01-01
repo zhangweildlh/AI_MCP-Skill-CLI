@@ -72,6 +72,85 @@ test_probe_gh_missing() {
   return 1
 }
 
+# ===== where.exe 多行输出选择加固用例（2027-01-01）=====
+# 背景：装了 MSYS2/ucrt64 工具链的机器上 where.exe git 返回多条路径且 ucrt64\bin 常排
+# 在 Git for Windows 标准入口 cmd\git.exe 之前；旧实现 head -n1 恒取首条。此外实测
+# where.exe（Windows 程序）输出行尾为 CRLF，选中值须剥离 CR。以下用例用 fake where.exe
+# 注入多行/单行输出断言选择逻辑（fake 路径无须真实存在：探测分支选中后无可用性校验）。
+# PATH 注入注意：make_fixture 返回 Windows 形式路径（D:/...），而 MSYS bash 的
+# command -v 按 POSIX 形式 PATH 条目查找——须先 cygpath -u 转换再前置 PATH，
+# 否则 fake where.exe 不生效、用例静默退化到真实 where.exe（首轮冒烟实测踩坑）。
+
+_gpm_probe_fake_where() {
+  # $1=fakebin 目录，$2=git 输出（多行），$3=gh 输出（多行）
+  local fb="$1" git_out="$2" gh_out="$3"
+  cat > "$fb/where.exe" <<EOF
+#!/usr/bin/env bash
+tool="\$1"
+if [ "\$tool" = "git" ]; then printf '%b' '$git_out'; exit 0; fi
+if [ "\$tool" = "gh" ]; then printf '%b' '$gh_out'; exit 0; fi
+exit 1
+EOF
+  chmod +x "$fb/where.exe"
+}
+
+# fake PATH 前置值：Windows 形式夹具路径转 POSIX（无 cygpath 的环境原样返回）
+_gpm_probe_fake_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; else printf '%s\n' "$1"; fi
+}
+
+test_probe_where_multiline_picks_cmd_entry() {
+  local fb; fb="$(make_fixture)"
+  # 顺序镜像本机实测：msys64 在前、ucrt64 居中、标准入口 cmd\git.exe 在第 3 条
+  _gpm_probe_fake_where "$fb" 'D:\\msys64\\usr\\bin\\git.exe\nD:\\Git\\ucrt64\\bin\\git.exe\nD:\\Git\\cmd\\git.exe\n' 'D:\\Tools\\gh.exe\n'
+  GIT_BIN=""; GH_BIN=""
+  PATH="$(_gpm_probe_fake_path "$fb"):$PATH" _sop_probe_tools >/dev/null 2>&1
+  if [ "${GIT_BIN:-}" = 'D:\Git\cmd\git.exe' ] && case "${GIT_BIN:-}" in *$'\r'*) false ;; *) true ;; esac; then
+    pass "where.exe 多行输出优先选中 cmd\git.exe 标准入口且剥离 CR"; return 0
+  fi
+  fail "多行输出未选中 cmd\git.exe 或含 CR: GIT_BIN=[${GIT_BIN:-<空>}]"; return 1
+}
+
+test_probe_where_multiline_no_cmd_falls_back_to_first() {
+  local fb; fb="$(make_fixture)"
+  # 输出无 cmd\ 形态 → 回退首条（既有行为零回归）
+  _gpm_probe_fake_where "$fb" 'D:\\Git\\bin\\git.exe\nD:\\Git\\mingw64\\bin\\git.exe\n' 'D:\\Tools\\gh.exe\n'
+  GIT_BIN=""; GH_BIN=""
+  PATH="$(_gpm_probe_fake_path "$fb"):$PATH" _sop_probe_tools >/dev/null 2>&1
+  if [ "${GIT_BIN:-}" = 'D:\Git\bin\git.exe' ]; then
+    pass "多行输出无 cmd\ 形态时回退首条（零回归）"; return 0
+  fi
+  fail "无 cmd 形态未回退首条: GIT_BIN=[${GIT_BIN:-<空>}]"; return 1
+}
+
+test_probe_where_gh_multiline_picks_cmd_entry() {
+  local fb; fb="$(make_fixture)"
+  # gh 走同一选择函数：多行输出同样优先 cmd\ 形态
+  _gpm_probe_fake_where "$fb" 'D:\\Tools\\Assembly\\git\\cmd\\git.exe\n' 'D:\\msys64\\usr\\bin\\gh.exe\nD:\\Tools\\Assembly\\gh\\cmd\\gh.exe\n'
+  GIT_BIN=""; GH_BIN=""
+  PATH="$(_gpm_probe_fake_path "$fb"):$PATH" _sop_probe_tools >/dev/null 2>&1
+  if [ "${GH_BIN:-}" = 'D:\Tools\Assembly\gh\cmd\gh.exe' ]; then
+    pass "gh 多行输出同样优先 cmd\ 入口（共享选择逻辑）"; return 0
+  fi
+  fail "gh 多行输出未选中 cmd\ 入口: GH_BIN=[${GH_BIN:-<空>}]"; return 1
+}
+
+test_probe_where_singleline_passthrough() {
+  local fb; fb="$(make_fixture)"
+  # 单行输出（gh 常态）→ 原样选中（含 CR 剥离断言）
+  _gpm_probe_fake_where "$fb" 'D:\\Tools\\Assembly\\git\\cmd\\git.exe\n' 'D:\\Tools\\gh.exe\n'
+  GIT_BIN=""; GH_BIN=""
+  PATH="$(_gpm_probe_fake_path "$fb"):$PATH" _sop_probe_tools >/dev/null 2>&1
+  if [ "${GH_BIN:-}" = 'D:\Tools\gh.exe' ] && case "${GH_BIN:-}" in *$'\r'*) false ;; *) true ;; esac; then
+    pass "单行输出原样选中且剥离 CR（gh 常态零回归）"; return 0
+  fi
+  fail "单行输出未正确选中或含 CR: GH_BIN=[${GH_BIN:-<空>}]"; return 1
+}
+
 register_test "L0-探测: 工具齐全通过" test_probe_tools_present
 register_test "L0-探测: git 缺失优雅失败" test_probe_git_missing
 register_test "L0-探测: gh 缺失优雅失败" test_probe_gh_missing
+register_test "L0-探测: 多行输出选 cmd 标准入口" test_probe_where_multiline_picks_cmd_entry
+register_test "L0-探测: 无 cmd 形态回退首条" test_probe_where_multiline_no_cmd_falls_back_to_first
+register_test "L0-探测: gh 多行选 cmd 入口" test_probe_where_gh_multiline_picks_cmd_entry
+register_test "L0-探测: 单行原样选中剥 CR" test_probe_where_singleline_passthrough

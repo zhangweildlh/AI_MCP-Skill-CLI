@@ -45,7 +45,9 @@
 #   - 属于公开动作，默认走预览模式(dry-run)，必须显式加 --confirm 才会真正推送与建 PR。
 #   - 分支只推送到你的远端仓库(origin)，绝不推送上游仓库(upstream)。
 #   - 严守全局硬禁令：本脚本不会对 main 做任何改写历史类操作。
-#   - 若 PR 已存在，gh 会给出提示；本脚本不做重复创建的兜底，请按提示自行处理。
+#   - 创建前按「作者口径」查重：gh pr list --repo <目标> --author <GH_USER> --head <当前分支>
+#     --state open 命中已有开放 PR 时拒绝重复创建并打印已有 PR 链接（2027-01-01 加固）；
+#     查重查询本身失败（网络/鉴权）不阻断原流程，仅告警留痕。
 #<!--HELP-END-->
 set -uo pipefail
 SOP_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -90,6 +92,27 @@ if ! _sop_is_clean; then
 fi
 
 if [ "$CONFIRM" -eq 1 ]; then
+  # 创建前查重（作者口径，2027-01-01 加固）：同一作者 + 同一 head 的开放 PR 已存在时
+  # 拒绝重复创建并打印已有 PR 链接（此前实测同分支重跑会撞 gh 的 already exists 错误）。
+  # 目标仓库口径与下方 pr create 完全一致（有 upstream 开向上游，无则回退 fork 自身）。
+  # 查重查询失败（网络/鉴权等）不阻断原流程（保留既有行为保真），仅告警留痕。
+  PR_DUP_REPO="${UPSTREAM_REPO:-${SOP_ORIGIN_OWNER:-$GH_USER}/$SOP_ORIGIN_REPO}"
+  if [ -n "${GH_USER:-}" ]; then
+    if PR_DUP_OUT="$("$GH_BIN" pr list --repo "$PR_DUP_REPO" --author "$GH_USER" --head "$cur" --state open --json number,url 2>&1)"; then
+      # 计数判据用 grep -c（读到 EOF，无 SIGPIPE 假阴性，门禁铁律④）：空数组 [] 不含 "number" 键
+      PR_DUP_HITS="$(printf '%s' "$PR_DUP_OUT" | grep -c '"number"' || true)"
+      if [ "$PR_DUP_HITS" -gt 0 ]; then
+        echo "⛔ 已存在同作者同分支的开放 PR，拒绝重复创建（作者口径：--author $GH_USER --head $cur）："
+        printf '%s\n' "$PR_DUP_OUT"
+        echo "   如需更新该 PR 请直接 push 到同分支；如需重建请先关闭旧 PR 后重跑。"
+        exit 1
+      fi
+    else
+      echo "⚠️ 重复 PR 预检失败（网络/鉴权），继续按原流程执行，请自行确认目标仓库是否已有同分支开放 PR。" >&2
+    fi
+  else
+    echo "⚠️ GH_USER 为空，无法构成作者口径查重（--author 需要登录名），跳过重复 PR 预检。" >&2
+  fi
   echo "➡️ 执行: git push -u $ORIGIN_REMOTE $cur"
   if ! "$GIT_BIN" push -u "$ORIGIN_REMOTE" "$cur"; then
     echo "⛔ 推送分支到 origin 失败（网络/权限/分支保护）。PR 未创建，请核查后重试。" >&2
