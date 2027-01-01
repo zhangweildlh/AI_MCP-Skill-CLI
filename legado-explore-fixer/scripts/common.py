@@ -668,27 +668,58 @@ def container_ids(mcp):
 # ---------- 精确覆盖矩阵（截断安全，逐源 search） ----------
 # 服务端 search 只匹配标题/书源名/书源 URL/分类名，不匹配 groupName；
 # 因此「按分组名 search」得到的计数不可信，须解析每源返回的容器 groupName 精确匹配。
+def truncation_report(text):
+    """容器列表截断判定（纯函数，双通道裁决共用，宿主裁决 2027-01-01）。
+
+    返回 {"total", "visible", "truncated", "empty_signal"}：
+    - total：首行「共 N 条」计数；缺首行时为 None（不臆断）；
+    - visible：可解析出的容器对象数（JSON 解析失败时按可见 id 计数）；
+    - truncated：total 有效且 visible < total；
+    - empty_signal：命中服务端明确空集信号「无匹配的发现容器」。
+
+    用途：通道 A（宿主经连接器）返回的容器列表先过本判定——truncated=True 或
+    多轮 total 不一致（不稳定）即留痕切换通道 B；parse_container_rows 复用本
+    判定，截断口径单一事实源。
+    """
+    t = str(text or "")
+    if "无匹配的发现容器" in t:
+        return {"total": 0, "visible": 0, "truncated": False, "empty_signal": True}
+    mm = re.search(r"共\s*(\d+)\s*条", t)
+    total = int(mm.group(1)) if mm else None
+    i = t.find("[")
+    visible = 0
+    if i >= 0:
+        try:
+            arr = json.loads(t[i:])
+            visible = len([c for c in arr if isinstance(c, dict)])
+        except Exception:
+            visible = len(re.findall(r'"id"\s*:\s*\d+', t))
+    return {"total": total, "visible": visible,
+            "truncated": total is not None and visible < total,
+            "empty_signal": False}
+
+
 def parse_container_rows(text):
     """返回 (rows, total, truncated)。
     服务端明确空集信号「App 内无匹配的发现容器」按 0 条处理；
-    其余缺首行计数或非空却无 JSON 一律抛错，不静默置空。"""
-    t = text or ""
-    if "无匹配的发现容器" in t:
+    其余缺首行计数或非空却无 JSON 一律抛错，不静默置空。
+    截断判定复用 truncation_report（单一事实源）。"""
+    rep = truncation_report(text)
+    if rep["empty_signal"]:
         return [], 0, False
-    mm = re.search(r"共\s*(\d+)\s*条", t)
-    if not mm:
+    if rep["total"] is None:
         raise RuntimeError("容器列表缺少首行「共 N 条」计数，拒绝按空列表处理")
-    total = int(mm.group(1))
-    i = text.find("[")
+    t = text or ""
+    i = t.find("[")
     if i < 0:
-        if total > 0:
-            raise RuntimeError("容器列表报告共 %d 条但无 JSON 数组，拒绝按空列表处理" % total)
-        return [], total, False
+        if rep["total"] > 0:
+            raise RuntimeError("容器列表报告共 %d 条但无 JSON 数组，拒绝按空列表处理" % rep["total"])
+        return [], rep["total"], False
     try:
-        arr = json.loads(text[i:])
-        return [c for c in arr if isinstance(c, dict)], total, False
+        arr = json.loads(t[i:])
+        return [c for c in arr if isinstance(c, dict)], rep["total"], rep["truncated"]
     except Exception:
-        return [], total, True
+        return [], rep["total"], True
 
 
 def has_group(group_name, group):
