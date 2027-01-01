@@ -98,8 +98,48 @@ _sop_load_config() {
   fi
 }
 
+# 从 where.exe 的多行输出中挑选工具实际路径。
+# 背景：Windows 下 where.exe 可能返回多条结果——装了 MSYS2/ucrt64 工具链时，
+#       usr\bin 或 ucrt64\bin 的 git.exe 常排在 Git for Windows 标准入口之前；
+#       旧实现 head -n1 恒取首条，导致选中未正确初始化环境的 ucrt64 入口
+#       （实测本机 where.exe git 输出首条即 ucrt64\bin\git.exe，cmd\git.exe 居第 2 条）。
+# 选择策略（2027-01-01 加固）：
+#   1) 优先选含 \cmd\（或 /cmd/）分隔符的条目——Git for Windows 的 cmd\git.exe
+#      才是标准入口，会正确设置 MSYSTEM 等运行环境；
+#   2) 无 cmd\ 形态时回退首条路径（保持既有行为零回归，兼容 gh 等单行输出的工具）；
+#   3) 选中后验证 cygpath 可用性：缺失仅打印提示（非 Windows / 精简安装允许缺失，
+#      与 _sop_probe_agents_md 等处的 cygpath 容错口径一致），不阻断。
+# 入参 $1：工具名（git / gh）。输出：选中的路径（stdout）；无结果 return 1。
+_sop_pick_tool_from_where() {
+  local tool="$1" out line first="" pick=""
+  out="$(where.exe "$tool" 2>/dev/null)" || out=""
+  if [ -z "$out" ]; then
+    return 1
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    # where.exe（Windows 程序）输出行尾为 CRLF，须剥离 CR，否则 GIT_BIN 会带上 \r
+    # 导致后续 "$GIT_BIN" 调用失败（实测本机 where.exe git 输出行尾含 \r）。
+    line="${line%$'\r'}"
+    [ -n "$line" ] || continue
+    if [ -z "$first" ]; then first="$line"; fi
+    case "$line" in
+      *\\cmd\\*|*/cmd/*) pick="$line"; break ;;
+    esac
+  done <<< "$out"
+  [ -n "$pick" ] || pick="$first"
+  [ -n "$pick" ] || return 1
+  printf '%s\n' "$pick"
+  # cygpath 可用性验证：Git for Windows 环境通常自带；缺失时留痕告警（不阻断，零回归）。
+  if ! command -v cygpath >/dev/null 2>&1; then
+    echo "⚠️ 提示：本机未检测到 cygpath（非 Git Bash 环境或精简安装），路径形态统一能力受限。" >&2
+  fi
+  return 0
+}
+
 # 探测本机是否具备 git 与 gh（双层防护之脚本层）。
 # 判定优先级：config 显式指定 GIT_BIN/GH_BIN 且可用 > where.exe 解析实际路径 > bare git/gh(PATH)。
+# where.exe 解析经 _sop_pick_tool_from_where：多行输出优先选 Git for Windows 标准入口（cmd\git.exe）。
 # 缺失任一则打印纯中文说明并以 return 1 退出（_sop_load_config 据此 exit 1）。
 # 注意：工具路径不得硬编码；每次调用本技能都先 where.exe 取实际路径（见 SKILL.md 阶段 0）。
 _sop_probe_tools() {
@@ -110,10 +150,11 @@ _sop_probe_tools() {
       missing=1
     fi
   else
-    # 优先 where.exe 取实际路径（Windows 首选）；非 Windows 回退 command -v
+    # 优先 where.exe 取实际路径（Windows 首选）；非 Windows 回退 command -v。
+    # 多行输出时由 _sop_pick_tool_from_where 优先选 Git for Windows 标准入口（cmd\git.exe）。
     if command -v where.exe >/dev/null 2>&1; then
       local wgit
-      wgit="$(where.exe git 2>/dev/null | head -n1)"
+      wgit="$(_sop_pick_tool_from_where git)"
       if [ -n "$wgit" ]; then GIT_BIN="$wgit"; fi
     fi
     if [ -z "${GIT_BIN:-}" ]; then
@@ -134,7 +175,7 @@ _sop_probe_tools() {
   else
     if command -v where.exe >/dev/null 2>&1; then
       local wgh
-      wgh="$(where.exe gh 2>/dev/null | head -n1)"
+      wgh="$(_sop_pick_tool_from_where gh)"
       if [ -n "$wgh" ]; then GH_BIN="$wgh"; fi
     fi
     if [ -z "${GH_BIN:-}" ]; then
@@ -351,6 +392,31 @@ _sop_resolve_remotes() {
   fi
 }
 
+# 判定 ruleset JSON 的目标分支是否命中给定分支（纯函数，供 _sop_check_main_protection 使用）。
+# 背景（2027-01-01 加固）：旧实现以「JSON 含 "name" 键 + 全文含 main 子串」粗判，
+#   有两类缺陷：① name 含 maintenance/domain 等 "main" 子串的无关 ruleset 被误判为
+#   main 受保护；② ref_name.include 用 "~DEFAULT" 占位默认分支（JSON 无字面 main）时
+#   漏判，导致直推被远端拒绝。现改为解析 ref_name.include（或旧式 conditions 对象中的
+#   等价结构），仅当目标分支命中才判受保护。
+# 解析口径（零外部依赖，文本级，gh api repos/{owner}/{repo}/rulesets 返回形态）：
+#   新式 list 端点: "conditions":[{"ref_name":{"include":["~DEFAULT"],"exclude":[]}}]
+#   旧式对象形态:   "conditions":{"ref_name":{"include":[...]}}
+#   两者 ref_name 对象内部均无嵌套大括号，可用 [^{}]* 提取后再取 include 数组。
+# 命中模式（保守方向，宁严勿宽）：
+#   "<branch>" 裸分支名 / "refs/heads/<branch>" 全限定名 / "~DEFAULT" 默认分支占位
+#   （默认分支通常即 MAIN_BRANCH；若非，误判方向为「更严」，fail-safe 可接受）
+#   / "**" 与 "*" 全分支通配。
+# 注意：按门禁铁律④，计数判据一律 grep -c（读到 EOF）而非 grep -q（命中即退可致
+#   SIGPIPE 假阴性）；ruleset JSON 可能多行/较大，此处必须用 grep -c。
+# 入参 $1：ruleset JSON 原文；$2：目标分支名（通常 MAIN_BRANCH）。命中 return 0，否则 return 1。
+_sop_ruleset_targets_main() {
+  local json="$1" branch="$2" seg inc hits
+  seg="$(printf '%s' "$json" | grep -oE '"ref_name"[[:space:]]*:[[:space:]]*\{[^{}]*\}' || true)"
+  inc="$(printf '%s' "$seg" | grep -oE '"include"[[:space:]]*:[[:space:]]*\[[^]]*\]' || true)"
+  hits="$(printf '%s' "$inc" | grep -cE "\"(refs/heads/)?$branch\"|\"~DEFAULT\"|\"\\*\\*\"|\"\\*\"" || true)"
+  [ "$hits" -gt 0 ]
+}
+
 # ============================================================================
 # 分支保护核验（直推 main 前的 fail-safe 闸门）
 # ----------------------------------------------------------------------------
@@ -396,13 +462,14 @@ _sop_check_main_protection() {
     rs_out="$("$GH_BIN" api "repos/$repo_id/rulesets" 2>&1)"
     rs_rc=$?
     if [ "$rs_rc" -eq 0 ]; then
-      if printf '%s' "$rs_out" | grep -qiE '"name"[[:space:]]*:[[:space:]]*"' ; then
-        # 有 ruleset 即视为保护（含 non_fast_forward/update/deletion/required_status_checks 等）
-        # 命中保护但当前账号可能是 admin（bypass 生效），需进一步确认能否绕过：
-        # 无 bypass 信息时保守按「受保护」处理，提示改走 PR（fail-safe，宁严勿宽）。
-        if printf '%s' "$rs_out" | grep -qi "main"; then
-          protected=1
-        fi
+      # 精确解析 ruleset 的 ref_name.include（或旧式 conditions 对象等价结构），
+      # 仅当目标分支命中 MAIN_BRANCH 才判受保护（2027-01-01 加固，取代旧「含 main
+      # 子串」粗判——粗判会把 name 含 maintenance 等 "main" 子串的无关 ruleset
+      # 误判为受保护，也会漏判用 ~DEFAULT 占位默认分支的 ruleset）。
+      # 命中保护但当前账号可能是 admin（bypass 生效），需进一步确认能否绕过：
+      # 无 bypass 信息时保守按「受保护」处理，提示改走 PR（fail-safe，宁严勿宽）。
+      if _sop_ruleset_targets_main "$rs_out" "$MAIN_BRANCH"; then
+        protected=1
       fi
     elif ! printf '%s' "$rs_out" | grep -qiE 'HTTP 404|Not Found'; then
       echo "⚠️ ruleset 核验失败（非 404），按 fail-safe 保守视为受保护。" >&2

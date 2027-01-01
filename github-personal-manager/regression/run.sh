@@ -34,7 +34,10 @@ SKILL_SCRIPTS="$SKILL_ROOT/scripts"
 # 根因：本机 git.exe(Git for Windows) 会把 POSIX 形态 /d/... 当作相对路径，
 # 错误地建到 D:/d/...；而技能脚本(及本框架)对 Windows 形态 D:/... 原生兼容。
 # 故全部夹具/日志路径统一用 D:/... 形态，确保 git.exe 正确解析。
-TEST_TMP_RAW="$SCRIPT_DIR/tmp"
+# 夹具根可经 TEST_REPO_DIR 重定向（2027-01-01 补齐，与 smoke/run-smoke.sh 同名同语义）：
+# worktree 内开发态验证时技能路径本身很深，默认 regression/tmp 会触发
+# git 的 fatal: '$GIT_DIR' too big（Windows 路径长度约束），须外移夹具根才能自验证。
+TEST_TMP_RAW="${TEST_REPO_DIR:-$SCRIPT_DIR/tmp}"
 mkdir -p "$TEST_TMP_RAW"
 TEST_TMP="$(cygpath -w "$TEST_TMP_RAW" 2>/dev/null | tr '\\' '/')"
 [ -z "$TEST_TMP" ] && TEST_TMP="$TEST_TMP_RAW"

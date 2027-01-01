@@ -59,17 +59,22 @@ if [ -f "$ROOT_DIR/config/github-sop.config.sh" ]; then
   source "$ROOT_DIR/config/github-sop.config.sh"
 fi
 
-# 默认值（配置留空时回退）：优先 where.exe 解析实际路径（Windows 首选），否则 PATH 上的裸命令。
+# 默认值（配置留空时回退）：优先 where.exe 解析实际路径，否则 PATH 上的裸命令。
 # 与 SKILL.md「阶段 0」「工具路径不硬编码」契约保持一致——不得写死 git/gh 路径。
+# where.exe 多行输出的选择逻辑统一复用公共库 _sop_pick_tool_from_where（优先 Git for
+# Windows 标准入口 cmd\git.exe；2027-01-01 加固，此前 head -n1 恒取首条 ucrt64 路径）。
+SOP_SELF_DIR="$ROOT_DIR/scripts"
+# shellcheck disable=SC1091
+source "$SOP_SELF_DIR/lib/sop-common.sh"
 if [ -z "${GIT_BIN:-}" ]; then
   if command -v where.exe >/dev/null 2>&1; then
-    GIT_BIN="$(where.exe git 2>/dev/null | head -n1)"
+    GIT_BIN="$(_sop_pick_tool_from_where git)"
   fi
   [ -z "${GIT_BIN:-}" ] && GIT_BIN="git"
 fi
 if [ -z "${GH_BIN:-}" ]; then
   if command -v where.exe >/dev/null 2>&1; then
-    GH_BIN="$(where.exe gh 2>/dev/null | head -n1)"
+    GH_BIN="$(_sop_pick_tool_from_where gh)"
   fi
   [ -z "${GH_BIN:-}" ] && GH_BIN="gh"
 fi
