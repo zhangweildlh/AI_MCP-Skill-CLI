@@ -28,8 +28,11 @@ from doctor_common import (as_bool, baseline_diff, build_payload, channel_call_m
 from doctor_lint import lint_source  # noqa: E402
 from doctor_check import build_rows, links_from_reason, parse_summary, replay_ckpt  # noqa: E402
 from doctor_diagnose import classify_error, diagnose, fault_domain, select_targets  # noqa: E402
-from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_r4, apply_s1, build_candidates,  # noqa: E402
-                        evidence_map, explore_probe_key, materialize, verify_ok)
+from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_r4, apply_s1, browser_rule_candidates,  # noqa: E402
+                        build_candidates, evidence_map, explore_probe_key, materialize,
+                        needs_explore_verify, verify_ok)
+import browser_candidates  # noqa: E402
+from browser_candidates import B2_MAX_CANDIDATES, _href_selector, content_is_blocked  # noqa: E402
 import browser_probe  # noqa: E402
 from doctor_prefilter import (_rank_update, classify as prefilter_classify,  # noqa: E402
                               host_key)
@@ -906,6 +909,166 @@ def t_browser_probe_fallback_and_slug():
     assert s1 != s2 and browser_probe._slug_of("书" * 24 + "甲", "https://a.com/1") == s1, (s1, s2)
 
 
+@case("浏览器候选派生：JSON/JSONP 优先、HTML 结构兜底，预验仅滤确定差")
+def t_browser_candidates_derive_and_preflight():
+    jsonp = 'cb({"code":0,"data":{"list":[{"bookName":"甲","bookUrl":"/b/1"}]}})'
+    jc = browser_candidates.derive_candidates(jsonp)
+    assert jc and jc[0]["bookList"] == "@json:$.data.list[*]", jc
+    assert jc[0]["name"] == "@json:$.data.list[*].bookName", jc
+    assert browser_candidates._json_payload("not-json") is None
+    html = ('<div class="item"><a href="/book/1">甲</a></div>'
+            '<div class="item"><a href="/book/2">乙</a></div>'
+            '<ul class="list"><li><a href="/x/1">丙</a></li><li><a href="/x/2">丁</a></li></ul>')
+    hc = browser_candidates.derive_candidates(html)
+    assert hc and any(c["bookList"].startswith("@css:a[href*=") for c in hc), hc
+    assert any(c["bookList"].endswith("@a") for c in hc), hc
+    pre = browser_candidates.preflight(html, hc)
+    assert len(pre) == len(hc)
+    bad = browser_candidates.preflight("<html></html>", [{"bookList": '@css:a[href*="/missing"]'}])
+    assert bad[0][1]["keep"] is False and bad[0][1]["reason"] == "NO_HREF_PREFIX", bad
+    assert [c for c, d in bad if d.get("keep") is not False] == []
+    assert browser_candidates.derive_candidates("") == []
+
+
+@case("B2 浏览器证据闭环：consume 纯本地派生候选，doctor_fix 仅产候选交真机裁决")
+def t_b2_browser_evidence_loop():
+    import tempfile
+    import shutil
+    tmp = tempfile.mkdtemp(prefix="bsd_b2_")
+    try:
+        html = ('<div class="item"><a href="/book/1">甲</a></div>'
+                '<div class="item"><a href="/book/2">乙</a></div>')
+        rec = {"name": "测试源", "bookSourceUrl": "https://a.com/", "stage": "search",
+               "target_kind": "search", "kind_url": "https://a.com/s?k=x",
+               "render_kind": "ssr_or_static",
+               "probe": {"url": "https://a.com/s?k=x", "title": "搜索", "html": html,
+                         "linkCount": 2, "bodyTextLen": 4, "raw": {"status": 200}}}
+        with open(os.path.join(tmp, "test_12345678.json"), "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        # 无浏览器环境下 consume 仍须成功（纯本地、不探测、不启动服务）
+        old = os.environ.get("CHROME_DEVTOOLS_SKILL_DIR")
+        try:
+            os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = "Z:/not-exist-chrome-devtools"
+            out = browser_probe.consume(tmp)
+        finally:
+            if old is None:
+                os.environ.pop("CHROME_DEVTOOLS_SKILL_DIR", None)
+            else:
+                os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = old
+        item = out["by_url"]["https://a.com/"]
+        assert item["candidates"] and "preflight" in item, item
+        src = {"bookSourceUrl": "https://a.com/", "searchUrl": "https://a.com/s?k={{key}}"}
+        cands = build_candidates(src, {"error_code": "EMPTY_RESULT", "stage": "search",
+                                       "blocked": False}, only_rules=["B2"],
+                                 browser_evidence=out)
+        assert cands and cands[0][0] == "B2_SEARCH_RULE_1", cands
+        assert "ruleSearch" in cands[0][1], cands
+        # 与基线相同 / blocked / 阶段或目标不匹配 / blocked_or_empty 均不生成
+        base_with = dict(src, ruleSearch=cands[0][1]["ruleSearch"])
+        assert browser_rule_candidates({"render_kind": "ssr_or_static", "target_kind": "search",
+                                        "candidates": [cands[0][1]["ruleSearch"]]},
+                                       "search", base_with) == [], "与基线相同不应重复生成"
+        assert build_candidates(src, {"error_code": "SITE_BLOCK", "stage": "search",
+                                      "blocked": True}, only_rules=["B2"], browser_evidence=out) == [], \
+            "blocked 命中不得生成候选"
+        assert build_candidates(src, {"error_code": "EMPTY_RESULT", "stage": "explore",
+                                      "blocked": False}, only_rules=["B2"], browser_evidence=out) == [], \
+            "证据目标与诊断阶段不匹配不得生成"
+        assert browser_rule_candidates({"render_kind": "blocked_or_empty",
+                                        "target_kind": "search", "candidates": item["candidates"]},
+                                       "search", src) == [], "blocked_or_empty 不得派生规则"
+        # 发现阶段证据只写 ruleExplore
+        item_e = dict(item, target_kind="explore")
+        ecands = browser_rule_candidates(item_e, "explore", src)
+        assert ecands and "ruleExplore" in ecands[0][1], ecands
+        # 限流不超过 3
+        many = {"render_kind": "ssr_or_static", "target_kind": "search",
+                "candidates": [{"bookList": "@css:a[href*='/p%d']" % i} for i in range(8)]}
+        assert len(browser_rule_candidates(many, "search", src)) == browser_candidates.B2_MAX_CANDIDATES
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@case("审计回归：B2 合规门、发现阶段复验、JSON 候选接线与预验对齐")
+def t_b2_audit_regressions():
+    import tempfile
+    import shutil
+    # 强拦截标记命中，弱词（会员角标/登录入口）不误杀
+    assert content_is_blocked("Just a moment...") and content_is_blocked("请完成验证码")
+    assert not content_is_blocked('<div class="tag">会员专享</div><a href="/b/1">书</a>')
+    # B2 发现阶段候选必须按「标题::入口」复验 explore_ok
+    assert needs_explore_verify("B2_EXPLORE_RULE_1") is True
+    assert needs_explore_verify("B2_SEARCH_RULE_1") is False
+    assert needs_explore_verify("E1_EXPLORE_REUSE") is True
+    # 基线含额外字段时，三键子集相同不产生冗余候选
+    src = {"bookSourceUrl": "https://a.com/",
+           "ruleSearch": {"bookList": "@css:a", "name": "a@text", "bookUrl": "a@href",
+                          "searchUrl": "@js:x"}}
+    ev = {"render_kind": "ssr_or_static", "target_kind": "search",
+          "candidates": [{"bookList": "@css:a", "name": "a@text", "bookUrl": "a@href"}]}
+    assert browser_rule_candidates(ev, "search", src) == []
+    # raw.sample 的 JSONP 候选被消费；preflight 与 candidates 一一对应且限流
+    tmp = tempfile.mkdtemp(prefix="bsd_audit_")
+    try:
+        html = ('<ul class="books"><li><a href="/b/1">甲</a></li>'
+                '<li><a href="/b/2">乙</a></li><li><a href="/b/3">丙</a></li></ul>')
+        recs = [
+            {"bookSourceUrl": "https://json.com/", "render_kind": "ssr_or_static",
+             "probe": {"html": html, "raw": {"status": 200,
+                       "sample": 'cb({"data":{"list":[{"bookName":"甲","bookUrl":"/b/1"}]}})'}}},
+            {"bookSourceUrl": "https://waf.com/", "render_kind": "blocked_or_empty",
+             "probe": {"html": html, "raw": {"status": 403, "sample": "Just a moment"}}},
+            {"bookSourceUrl": "https://challenge.com/", "render_kind": "ssr_or_static",
+             "probe": {"html": html, "raw": {"status": 200, "sample": "请完成验证码"}}},
+        ]
+        for i, r in enumerate(recs):
+            with open(os.path.join(tmp, "r%d.json" % i), "w", encoding="utf-8") as f:
+                json.dump(r, f, ensure_ascii=False)
+        out = browser_probe.consume(tmp)
+        by = out["by_url"]
+        jc = by["https://json.com/"]
+        assert any(c["bookList"].startswith("@json:") for c in jc["candidates"]), jc
+        assert len(jc["candidates"]) == len(jc["preflight"]) <= browser_candidates.B2_MAX_CANDIDATES
+        assert by["https://waf.com/"]["candidates"] == [] and by["https://waf.com/"]["compliance_blocked"]
+        assert by["https://challenge.com/"]["candidates"] == [] \
+            and by["https://challenge.com/"]["compliance_blocked"]
+        # 取证目录缺失：优雅降级，不抛 FileNotFoundError
+        empty = browser_probe.consume(os.path.join(tmp, "not-exists"))
+        assert empty["items"] == []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@case("二轮审计回归：相对路径选择器、空渲染结论、基线子规则保留与常量单一事实源")
+def t_b2_second_round_regressions():
+    from doctor_fix import B2_MAX_CANDIDATES as FIX_B2_LIMIT
+    # 常量单一事实源：doctor_fix 与 browser_candidates 一致
+    assert FIX_B2_LIMIT == B2_MAX_CANDIDATES == 3
+    # ./ 与 ../ 相对路径不把 "." / ".." 写入 CSS 前缀
+    assert _href_selector("./book/12.html") == "/book/"
+    assert _href_selector("../book/12.html") == "/book/"
+    rel_cands = browser_candidates.derive_html_candidates(
+        '<a href="./book/1.html">甲</a><a href="./book/2.html">乙</a>')
+    assert any(c["bookList"] == '@css:a[href*="/book/"]' for c in rel_cands), rel_cands
+    # render_kind 缺失（None）或 compliance_blocked 均不得派生候选
+    good = [{"bookList": "@css:a[href*='/b/']", "name": "a@text", "bookUrl": "a@href"}]
+    assert browser_rule_candidates({"target_kind": "search", "candidates": good},
+                                   "search", {}) == []
+    assert browser_rule_candidates({"render_kind": "ssr_or_static", "target_kind": "search",
+                                    "compliance_blocked": True, "candidates": good},
+                                   "search", {}) == []
+    # B2 补丁保留基线 ruleSearch 的额外子规则字段，不整体覆盖
+    base = {"bookSourceUrl": "https://a.com/",
+            "ruleSearch": {"bookList": "old", "name": "a@text", "bookUrl": "a@href",
+                           "author": "a.author@text", "kind": "a.kind@text"}}
+    patched = browser_rule_candidates(
+        {"render_kind": "ssr_or_static", "target_kind": "search", "candidates": good},
+        "search", base)
+    assert patched and patched[0][1]["ruleSearch"]["author"] == "a.author@text"
+    assert patched[0][1]["ruleSearch"]["kind"] == "a.kind@text"
+    assert patched[0][1]["ruleSearch"]["bookList"] == good[0]["bookList"]
+
+
 @case("MCP SSE：响应后追加通知事件时按 id 匹配，不丢结果")
 def t_sse_response_by_id():
     sse = ('data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"OK"}]}}\n\n'
@@ -981,9 +1144,9 @@ def t_channel_priority_contract():
     assert "通道 A（首选）：WorkBuddy 连接器" in skill
     assert "通道 B（退化）：本地 `doctor_*.py` 脚本直连" in skill
     assert "group must be equal to allowed values" in skill
-    assert r"D:\Tools\MCP_Bridge\dynamic-mcp.json" in skill
+    assert "doctor_common.BRIDGE_CONFIG_CANDIDATES" in skill  # 单一事实源在代码，定义文本不硬编码路径
     assert "向用户索要 MCP 地址与 Bearer Token" in skill
-    assert r"D:\Tools\MCP_Bridge\dynamic-mcp.json" in doctor_common.BRIDGE_CONFIG_CANDIDATES
+    assert any("dynamic-mcp.json" in str(p) for p in doctor_common.BRIDGE_CONFIG_CANDIDATES)
 
 
 @case("通道分流：轻量→A、大结果→B、截断→B、未知→B（唯一权威分派）")

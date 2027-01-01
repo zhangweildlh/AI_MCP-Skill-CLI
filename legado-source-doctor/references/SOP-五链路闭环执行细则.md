@@ -112,11 +112,15 @@ python browser_probe.py --mode consume --out run/browser_probe
 ```
 
 - `detect`：探测外部技能安装位置（约定位置，可由环境变量 `CHROME_DEVTOOLS_SKILL_DIR` 覆盖）、
-  CLI 入口与有头浏览器调试端口（端口探不到时以外部技能 CLI 真值实测裁决）。
+  CLI 入口与有头浏览器调试端口（排除 Electron/WorkBuddy 实例；端口探不到时以全局 CLI bin +
+  `start.cjs` 实测裁决，不调用会自动安装全局包的 `cli_run.cjs`，不回退硬编码 `9223`）。
 - `drive`：跳过 `blocked` 源；搜索阶段源实测搜索地址，其余源实测首个发现入口；
-  产物 `<out>/<slug>.json` 与 `manifest.json`（渲染 DOM 链接数、DOM 容器、原始响应锚点数）。
-- `consume`：归一为 `<out>/browser_evidence.json`（`items` + `by_url`），只作证据与候选来源，
-  **不判定有效/失效**；用于 `doctor_fix.py --browser-evidence` 的 CSR→`webView` 候选与报告展示。
+  产物 `<out>/<slug>.json`（名称短前缀 + 主键短哈希防同名覆盖）与 `manifest.json`
+  （渲染 DOM 链接数、DOM 容器、原始响应锚点数、原始响应样本 2000 与 HTML 截取 90000）。
+- `consume`：纯本地执行（不探测、不启动常驻服务与浏览器），归一为 `<out>/browser_evidence.json`
+  （`items` + `by_url`），经内置 `browser_candidates.py` 派生 `candidates` / `preflight`，
+  只作证据与候选来源，**不判定有效/失效**；用于 `doctor_fix.py --browser-evidence` 的
+  B1 CSR→`webView`、B2 规则候选与报告展示。
 
 ### 2.5 步五 自动精修
 
@@ -134,7 +138,9 @@ python doctor_fix.py --in run/diagnose.json --sources sources.json --out run/fix
 候选生成按诊断结果分派：`R1`（NULL_ACCESS 且源码行含 `.match(`）、`R2`（JSON_SYNTAX 且涉及 `JSON.parse`）、
 `R3`（REGEX_DIV_TYPO）、`R4`（`EXPLORE_URL_JSON_SYNTAX`：宽松 JSON `exploreUrl` 归一为严格 JSON，按 `标题::入口` 复验）、
 `S1`（搜索阶段 EMPTY_RESULT，按「相对地址补全 → charset 变体 → 常见搜索路径」给出多变体）、
-`B1`（浏览器取证 `render_kind=csr` 且目标为搜索页时，为 `searchUrl` 合并 `{"webView":true}`）。
+`B1`（浏览器取证 `render_kind=csr` 且目标为搜索页时，为 `searchUrl` 合并 `{"webView":true}`）、
+`B2`（`browser_candidates.py` 从渲染 JSON/JSONP 或 HTML 派生结构规则，按证据 `target_kind` 写入
+`ruleSearch` 或 `ruleExplore`；预验仅剔确定差，最多 3 个候选，全部经真机四链路裁决）。
 常用开关：`--only-rules R1,R2` 限定规则；`--select <url子串>` 聚焦少量源；`--limit N`；`--dry-run` 只落候选不推真机；
 `--resume` 跳过输出中已成功的源；`--browser-evidence <browser_evidence.json>` 消费第三观测点证据；
 配置 `search_probe=true` 时先 HTTP 探测候选搜索地址再推送。

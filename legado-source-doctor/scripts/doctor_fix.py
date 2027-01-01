@@ -9,6 +9,7 @@
   S1 SEARCH_VARIANT  搜索入口确定性变体：相对地址补全 / charset 变体 / 常见搜索路径（可选先探测）
   E1 EXPLORE_REUSE   显式开启 --fix-explore 且发现规则缺失或发现链路失败时复用本站 ruleSearch，按「标题::入口」真机复验
   B1 CSR_WEBVIEW     浏览器取证判定搜索页为 CSR 空壳时，为 searchUrl 追加 {"webView":true} 选项
+  B2 RENDER_RULE     浏览器取证渲染 DOM 派生结构规则候选（ruleSearch / ruleExplore），仅作候选、真机裁决
 
 硬门：每个候选必须经 debug_source 四链路全绿（verify_strict 时另要求书籍总数>0、章节数>1）才保留，
 否则立即回滚原源；每源最多 max_fix_rounds 个候选。发现规则缺失不作为默认修复目标。
@@ -32,6 +33,7 @@ from doctor_common import (LegadoMCP, LegadoWeb, dump_json, ensure_services, exp
                            page_one_url, parse_explore_entries, probe_url_ex,
                            rank_explore_entry, set_path, strict_explore_json)
 from doctor_diagnose import diagnose  # noqa: E402
+from browser_candidates import B2_MAX_CANDIDATES, content_is_blocked  # noqa: E402
 
 MATCH_RE = re.compile(r"""([A-Za-z_$][\w$.]*|"[^"\n]*"|'[^'\n]*')\.match\((/[^\n]*?/[gimsuy]*)\)\[(\d+)\]""")
 DIV_TYPO_RE = re.compile(r"Math\.(floor|ceil|round|abs)\(\s*/\s*(\d+)\s*\)")
@@ -41,7 +43,7 @@ RULE_FIELDS = ("ruleSearch", "ruleBookInfo", "ruleToc", "ruleContent", "ruleExpl
 COMMON_SEARCH_PATHS = ["/search?keyword={{key}}", "/search?keywords={{key}}", "/search?key={{key}}",
                        "/search?wd={{key}}", "/search/{{key}}", "/s?wd={{key}}", "/s/{{key}}",
                        "/search.php?keyword={{key}}", "/so/{{key}}"]
-ALL_RULES = ("R1", "R2", "R3", "R4", "S1", "E1", "B1")
+ALL_RULES = ("R1", "R2", "R3", "R4", "S1", "E1", "B1", "B2")
 
 
 def iter_strings(obj, path=""):
@@ -139,6 +141,44 @@ def evidence_map(data):
     return {}
 
 
+def browser_rule_candidates(ev, stage, src=None):
+    """从浏览器取证记录派生可实测规则候选 [(标签, 补丁字典)]。
+
+    保守门控（只产候选、不裁决）：
+    - render_kind 须为有效渲染结论，blocked_or_empty / 空值一律不派生；
+    - 证据目标类型须与诊断阶段一致（search→ruleSearch，explore→ruleExplore）；
+    - 只接收含 bookList 的结构规则字典；与基线源既有规则相同者剔除；
+    - 最多 B2_MAX_CANDIDATES 个，按浏览器预验顺序交真机 debug_source 裁决。
+    """
+    if not isinstance(ev, dict) or stage not in ("search", "explore"):
+        return []
+    if ev.get("compliance_blocked") or content_is_blocked(
+            str(ev.get("sample") or "") + str(ev.get("html") or "")):
+        return []
+    # 渲染结论缺失（None）同样视为未取证，不得绕过保守门
+    if str(ev.get("render_kind") or "") in ("", "blocked_or_empty") \
+            or ev.get("target_kind") != stage:
+        return []
+    rule_field = "ruleSearch" if stage == "search" else "ruleExplore"
+    base_rule = (src or {}).get(rule_field) if isinstance(src, dict) else None
+    existing = ({k: base_rule.get(k) for k in ("bookList", "name", "bookUrl")
+                 if base_rule.get(k)} if isinstance(base_rule, dict) else None)
+    out = []
+    for c in (ev.get("candidates") or []):
+        if len(out) >= B2_MAX_CANDIDATES:
+            break
+        if not isinstance(c, dict) or not str(c.get("bookList") or "").strip():
+            continue
+        rule = {k: v for k, v in c.items() if k in ("bookList", "name", "bookUrl") and v}
+        if not rule or rule == existing:
+            continue
+        # 以基线规则为底合并三键，避免覆盖 author/category 等既有子规则造成退化
+        merged = dict(base_rule) if isinstance(base_rule, dict) else {}
+        merged.update(rule)
+        out.append(("B2_%s_RULE_%d" % (stage.upper(), len(out) + 1), {rule_field: merged}))
+    return out
+
+
 def apply_s1(src):
     """兼容旧签名：返回优先级最高的单个 S1 候选补丁。"""
     variants = search_url_variants(src)
@@ -164,7 +204,8 @@ def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=
     """按诊断结果生成候选补丁列表 [(规则标签, 补丁字典)]。
 
     probe_paths：可选的已探测搜索候选（由 probe_search_variants 产出）；为 None 时用无网络的变体。
-    browser_evidence：可选浏览器取证映射（bookSourceUrl -> 取证记录），仅用于 CSR→webView 候选。
+    browser_evidence：可选浏览器取证映射（bookSourceUrl -> 取证记录），用于 B1（CSR→webView）
+      与 B2（渲染 DOM→规则候选），全部候选均须经真机四链路复验才保留。
     """
     code = diag.get("error_code", "")
     subtype = diag.get("subtype", "")
@@ -198,15 +239,19 @@ def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=
         p = apply_r4(src)
         if p:
             cands.append(("R4_EXPLORE_JSON_NORMALIZE", p))
+    # 单次归一证据表，B1/B2 共用，避免对千级源重复扫描整表
+    ev_map = evidence_map(browser_evidence) if browser_evidence else {}
+    ev = ev_map.get(str(src.get("bookSourceUrl")))
+    ev = ev if isinstance(ev, dict) else {}
     if "B1" in allow:
-        ev = evidence_map(browser_evidence).get(str(src.get("bookSourceUrl"))) if browser_evidence else None
-        ev = ev if isinstance(ev, dict) else {}
         su = str(src.get("searchUrl") or "")
         if (ev.get("render_kind") == "csr" and ev.get("target_kind") == "search"
                 and su and "webView" not in su and not su.startswith(("@js:", "<js>"))):
             merged = merge_url_option(su, {"webView": True})
             if merged != su:
                 cands.append(("B1_CSR_WEBVIEW", {"searchUrl": merged}))
+    if "B2" in allow and browser_evidence:
+        cands.extend(browser_rule_candidates(ev, diag.get("stage", ""), src))
     if "S1" in allow and code == "EMPTY_RESULT" and diag.get("stage") == "search":
         variants = probe_paths if probe_paths is not None else search_url_variants(src)
         for i, p in enumerate(variants, 1):
@@ -220,6 +265,11 @@ def build_candidates(src, diag, fix_explore=False, probe_paths=None, only_rules=
             cands.append(("E1_EXPLORE_REUSE",
                           {"ruleExplore": json.loads(json.dumps(search_rule))}))
     return cands
+
+
+def needs_explore_verify(tag):
+    """哪些补丁必须按「标题::入口」复验发现阶段（explore_ok）。"""
+    return tag.startswith(("E1", "R4")) or (tag.startswith("B2") and "_EXPLORE_" in tag)
 
 
 def materialize(src, patches):
@@ -267,7 +317,7 @@ def main():
     p.add_argument("--fix-explore", action="store_true")
     p.add_argument("--only-rules", default="", help="仅启用指定规则，逗号分隔，如 R1,R2")
     p.add_argument("--browser-evidence", default="",
-                   help="浏览器取证产物 JSON（browser_probe.py --mode consume 输出；用于 CSR→webView 候选）")
+                   help="浏览器取证产物 JSON（browser_probe.py --mode consume 输出；用于 B1 CSR→webView 与 B2 规则候选）")
     p.add_argument("--select", default="", help="仅处理指定 URL 子串命中的源（可逗号分隔多个）")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--dry-run", action="store_true", help="只生成候选补丁并落盘，不推真机")
@@ -360,7 +410,7 @@ def main():
             d = {}
             try:
                 # 发现链路相关补丁（E1 复用规则 / R4 归一 exploreUrl）以「标题::入口」复验发现阶段
-                explore_tag = tag.startswith(("E1", "R4"))
+                explore_tag = needs_explore_verify(tag)
                 dbg_key = explore_probe_key(base) if explore_tag else cfg["keyword"]
                 r = m.call("debug_source", {"url": u, "key": dbg_key,
                                             "timeoutSec": cfg["debug_timeout"]}, retries=1, backoff=1.0)
