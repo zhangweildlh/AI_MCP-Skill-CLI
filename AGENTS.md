@@ -7,11 +7,11 @@
 
 ## 1 仓库结构总览
 - 1.1 单 git 仓库、多独立 Skill：本仓库是一个 git 仓库，每个一级子目录是一个独立 Skill 包（或共享基础设施），根级 Skill-*.md 为单文件 Skill；业务上相互独立，但基础设施（scripts/ 统一调度、github-personal-manager/scripts/ 复用）可共享，不视为关联。
-- 1.2 单元分类：目录型 Skill（15）/ 根级 Skill 文件（8）/ 共享基础设施（scripts、.github 等）/ 其他根级文件（@*.md，归 meta，见 §2.3）。
+- 1.2 单元分类：目录型 Skill（16）/ 根级 Skill 文件（7）/ 共享基础设施（scripts、.github 等）/ 其他根级文件（@*.md，归 meta，见 §2.3）。
 - 1.3 三类管理路径：**目录型 Skill 与单文件型 Skill 文件（不论是否位于仓库根级）→ 一律开 worktree（第 4 章）**；其他根级文件（非 Skill）→ 标准分支+PR（第 5 章）；meta 变更 → 触发全量 CI。本条中「单文件型 Skill 文件」指以 Skill 定义文件形态存在的单元，含仓库根级 `Skill-*.md` 与任意子目录下的单文件 Skill；worktree 的核心目的是隔离多个相互独立的 Agent 对同一文件的并发修改，避免冲突。
 
 ## 2 Scope 清单
-- 2.1 目录型 Skill（15 个，scope 标识 `dir/<目录名>`）：
+- 2.1 目录型 Skill（16 个，scope 标识 `dir/<目录名>`）：
   - `dir/chrome-devtools`
   - `dir/code-review-combo`
   - `dir/codebase-memory`
@@ -24,14 +24,14 @@
   - `dir/playwright-360chrome`
   - `dir/policy-audit`
   - `dir/ref-material-writing`
+  - `dir/skill-forge`
   - `dir/tender-review-kit`
   - `dir/web-search`
   - `dir/Workbuddy专属`（无 SKILL.md，按目录 scope 处理；合集目录，内含子 Skill，统一按目录 scope 管理）
-- 2.2 根级 Skill 文件（8 个，scope 标识 `file/<name 字段>`）：
+- 2.2 根级 Skill 文件（7 个，scope 标识 `file/<name 字段>`）：
 
   | 文件名 | name 字段 |
   |---|---|
-  | Skill-元技能，Skill创建校验器.md | `skill-forge` |
   | Skill-外部工具引入评估.md | `external-tool-onboarding` |
   | Skill-多文件分析+知识图谱构建.md | `multi-file-analysis` |
   | Skill-多源代码审查整合收敛.md | `code-audit-consolidation` |
@@ -197,7 +197,7 @@
   - **合并后校验门禁（post-merge gate，2026-11-12 新增）**：任何改动 main 的 PR 合并后、清理分支 / 工作树前，须运行 `node scripts/deploy-skill.cjs --all --verify` 校验全仓库「开发态 ↔ 部署态」副本一致（§7.3 三项判据），`verifyBad > 0` 即阻断清理并回流排查（脚本在存在不一致时以非零退出码中止，绝不静默通过）。该命令零硬编码、离线、只读复采、不写盘；对应离线回归登记于 `scripts/smoke/test_manifest.py`（`deploy-skill-regression`，`--scope meta --project-tests` 调度）。
 
 ## 8 开发态目录型 Skill 最小化纪律
-- 8.1 **范围**：本仓库内全部目录型 Skill（按一级目录计数 15 个；`Workbuddy专属` 为合集目录、其内含子 Skill 不额外计数，统一按该目录 scope 管理）均视为"开发态"（源版本，相对部署副本而言）。本纪律仅约束目录型 Skill；单文件型 Skill 因其为单文件、天然可移植，不在范围内。
+- 8.1 **范围**：本仓库内全部目录型 Skill（按一级目录计数 16 个；`Workbuddy专属` 为合集目录、其内含子 Skill 不额外计数，统一按该目录 scope 管理）均视为"开发态"（源版本，相对部署副本而言）。本纪律仅约束目录型 Skill；单文件型 Skill 因其为单文件、天然可移植，不在范围内。
 - 8.2 **最小状态定义**："最小状态"指版本库/远端中的**跟踪状态**；工作树可临时存在本纪律禁止的文件，但不得纳入版本控制。
 - 8.3 **禁止纳入版本控制的五类文件**（即不跟踪、不提交、不推送）：
   - ① 经网络可下载得到的文件（任一 Agent 阅读 SKILL.md/README 后可自行下载，且来源、版本、获取命令可复现；需登录/付费/特定授权方可获取者不在此列）；
