@@ -246,14 +246,41 @@ _sop_is_clean() {
   [ -z "$("$GIT_BIN" status --porcelain)" ]
 }
 
+# 仅校验指定 scope 路径内是否干净（多独立单元仓库的显式隔离模式）。
+# 入参 $1：相对仓库根的路径前缀；为空返回 1（范围不明，从严拒绝）。
+# 默认安全门仍是 _sop_is_clean（全仓干净），本函数仅由调用方显式开关启用。
+_sop_is_clean_outside_scope() {
+  local scope="${1:-}"
+  [ -n "$scope" ] || return 1
+  [ -z "$("$GIT_BIN" status --porcelain -- "$scope")" ]
+}
+
+# 列出 scope 之外的未提交改动，供显式豁免时留痕（纯只读，不改动任何文件）。
+_sop_status_outside_scope() {
+  local scope="${1:-}"
+  if [ -z "$scope" ]; then
+    "$GIT_BIN" status --porcelain
+    return 0
+  fi
+  "$GIT_BIN" status --porcelain | grep -Fv -- "$scope/" || true
+}
+
 _sop_current_branch() {
   "$GIT_BIN" rev-parse --abbrev-ref HEAD
 }
 
 # 探测 本地 main ↔ origin/main → 输出 "behind ahead"
 # git 约定：rev-list --left-right --count A...B 输出 (left,right)，left=A独有=本地领先，right=B独有=本地落后
+# 静默失效加固：引用缺失时仍输出数值 "0 0"（保持所有调用方数值契约），但向 stderr 明确告警，
+# 不再把「引用不存在」伪装成「已同步」。
 _sop_detect_local_origin() {
   local left right
+  if ! "$GIT_BIN" rev-parse --verify --quiet "$MAIN_BRANCH" >/dev/null 2>&1 \
+     || ! "$GIT_BIN" rev-parse --verify --quiet "$ORIGIN_REMOTE/$MAIN_BRANCH" >/dev/null 2>&1; then
+    echo "⚠️ 缺少本地或远端主线引用（$MAIN_BRANCH / $ORIGIN_REMOTE/$MAIN_BRANCH），同步计数按 0 0 输出且不可信，请先 fetch。" >&2
+    echo "0 0"
+    return 0
+  fi
   read left right < <("$GIT_BIN" rev-list --left-right --count "$MAIN_BRANCH...$ORIGIN_REMOTE/$MAIN_BRANCH" 2>/dev/null)
   echo "${right:-0} ${left:-0}"
 }
@@ -261,6 +288,12 @@ _sop_detect_local_origin() {
 # 探测 origin/main ↔ upstream/main → 输出 "M K"（M=fork领先, K=upstream领先）
 _sop_detect_origin_upstream() {
   local left right
+  if ! "$GIT_BIN" rev-parse --verify --quiet "$ORIGIN_REMOTE/$MAIN_BRANCH" >/dev/null 2>&1 \
+     || ! "$GIT_BIN" rev-parse --verify --quiet "$UPSTREAM_REMOTE/$MAIN_BRANCH" >/dev/null 2>&1; then
+    echo "⚠️ 缺少 origin/upstream 主线引用（$ORIGIN_REMOTE/$MAIN_BRANCH / $UPSTREAM_REMOTE/$MAIN_BRANCH），同步计数按 0 0 输出且不可信，请先 fetch。" >&2
+    echo "0 0"
+    return 0
+  fi
   read left right < <("$GIT_BIN" rev-list --left-right --count "$ORIGIN_REMOTE/$MAIN_BRANCH...$UPSTREAM_REMOTE/$MAIN_BRANCH" 2>/dev/null)
   echo "${left:-0} ${right:-0}"
 }

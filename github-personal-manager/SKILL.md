@@ -318,6 +318,7 @@ compatibility: 需要本机具备 git 与 gh（GitHub 命令行工具）两个�
   ⚠️ **`--branch` 只写「除单元名前缀外的剩余主题词」，禁重复写单元名（2026-10-01 实证）**：脚本内部会用 `--scope` 的单元名再做一次分支前缀拼装，把 `--branch` 写成完整单元名必然拼出重复。实测反例：`--scope self-improvement --branch feat/self-improvement-remove` → 实际生成 `feat/self-improvement-self-improvement-remove-<TS>`，污染分支列表且后续回收需额外甄别。**正解**：`--branch feat/remove-dir`，产出 `feat/self-improvement-remove-dir-<TS>`。
   ⚠️ **建树前必须干跑（不带 `--confirm`）**：先确认生成的分支名与目录名是否符合预期（时间戳一致、命名合规），再正式建。命名不合规会污染 worktrees 列表。
   脚本四道守卫：主仓库须在 main 且工作区干净；分支名不与现有冲突；工作树路径未占用；遵循一分支一工作树。每任务重复本步即可并行开多棵。
+  ⚠️ **多独立单元仓库的守卫口径错位与隔离模式**：单 git 仓库含多个相互独立单元时，全仓干净守卫会把「其它单元未提交改动」误判为本次冲突（哪怕二者零文件交集、零调用、零指针）。此时可显式加 `--allow-outside-scope-dirty` 并同时传 `--scope <单元名>`：仅要求目标 `--scope` 目录干净、HEAD 为 main，只读列出 scope 外未提交改动并原样保留（不暂存、不回退、不改写）；缺省仍要求全仓干净，不放宽默认安全门。若目标 scope 自身有未提交改动，仍硬停止。
   ⚠️ **Windows 环境约束**：`sop_worktree_add.sh` 会把工作树路径统一归一化为 Windows 形态（`D:/...`）。请在 **Git for Windows + Git Bash** 环境下运行；若路径呈 POSIX 形态（`/d/...`），Git 会误判为相对路径、把工作树错建到 `D:/d/...` 而导致后续无法进入（P-GPM-4 已修复，但归一化依赖 Git Bash 环境的 `cygpath`）。纯 CMD / 非 Git Bash 终端可能异常。
 - **阶段二：工作树内开发 + 测试（在各自工作树目录内）**
   `cd` 到工作树目录，按需多次提交(commit)（保留中间提交谱系）；独立安装依赖（`node_modules` 等不跨工作树共享）；跑 `<INSTALL_DEPS> && <RUN_TESTS> && <BUILD>`，**全绿才允许合并**。可选 `git push -u origin feat/<topic>` 持久化引用。建议定期 `git fetch origin && git rebase origin/main` 减少后期冲突（仅未推送或已授权自身分支时）。
