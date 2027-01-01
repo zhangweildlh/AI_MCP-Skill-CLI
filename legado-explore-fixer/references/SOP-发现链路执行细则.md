@@ -19,7 +19,7 @@
 | 项 | 要求 |
 |---|---|
 | Python | 当前解释器即可，脚本只依赖标准库 |
-| 端点与凭据 | 环境变量 `LEGADO_MCP_URL` 与 `LEGADO_MCP_TOKEN`，或 `LEGADO_MCP_CONFIG` 指向含 `mcpServers.legado` 的配置文件 |
+| 端点与凭据 | 环境变量 `LEGADO_MCP_URL` 与 `LEGADO_MCP_TOKEN`（最高优先），或自动探测桥接配置（首位 `D:\Tools\MCP_Bridge\dynamic-mcp.json`，存在即读；详见 `SKILL.md` §6.2 双通道裁决） |
 | Web 服务 | 基地址由 MCP 端点推导主机加端口（`LEGADO_WEB_PORT` 覆盖，默认 1122）；`--web-url` 优先级最高 |
 | 手机端 | App 须在前台运行，否则前台服务可能被系统拒绝启动 |
 | 工作目录 | 脚本与产物同目录；中间产物写入 `_work/`，可随时清理后重跑 |

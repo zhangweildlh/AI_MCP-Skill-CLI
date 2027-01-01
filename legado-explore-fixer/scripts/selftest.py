@@ -384,6 +384,35 @@ def _env_endpoint():
     assert normalize_auth("unit-token") == "Bearer unit-token", repr(normalize_auth("unit-token"))
     assert normalize_auth("Bearer unit-token") == "Bearer unit-token"
     assert normalize_auth("bearer unit-token") == "bearer unit-token"
+    # 双通道裁决（2027-01-01）：环境变量直供优先于自动探测的桥接配置文件；
+    # 候选链首位为本机桥接聚合器配置（存在即读，作通道 B 凭据来源）。
+    from mcp_client import CANDIDATE_CFG
+    assert CANDIDATE_CFG[0].replace("/", os.sep).lower().endswith(
+        os.path.join("tools", "mcp_bridge", "dynamic-mcp.json").lower()), CANDIDATE_CFG[0]
+    os.environ["LEGADO_MCP_URL"] = "http://example.invalid:1236/mcp"
+    os.environ["LEGADO_MCP_TOKEN"] = "unit-test-token"
+    try:
+        url, tok = load_endpoint(None)
+        assert url == "http://example.invalid:1236/mcp", url
+        assert tok == "unit-test-token", tok
+    finally:
+        os.environ.pop("LEGADO_MCP_URL", None)
+        os.environ.pop("LEGADO_MCP_TOKEN", None)
+    # 文档契约：SKILL.md 必须声明双通道裁决与「禁止脚本层直连桥接 HTTP 服务」红线
+    skill_txt = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                  "SKILL.md"), encoding="utf-8").read()
+    for kw in ("通道 A", "通道 B", "禁止脚本层直连桥接"):
+        assert kw in skill_txt, kw
+    # SSE 流式响应按 JSON-RPC id 匹配：结果后追加通知事件不丢响应；无匹配回退末条；空流为空
+    from mcp_client import select_sse_response
+    sse = ('data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"ok"}]}}\n'
+           'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n')
+    picked = select_sse_response(sse, 7)
+    assert picked.get("id") == 7 and "result" in picked, picked
+    assert select_sse_response(sse, 99).get("id") == "notifications/progress" or \
+        select_sse_response(sse, 99) == {}, "无匹配应回退末条或空"
+    assert select_sse_response("", 1) == {}
+    assert select_sse_response("data: not-json\ndata: {\"id\":2,\"result\":{}}", 2).get("id") == 2
 
 
 def _env_web():
