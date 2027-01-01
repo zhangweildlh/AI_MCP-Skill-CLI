@@ -144,11 +144,20 @@ App 引擎与本机直探双通道失败时（CSR 空壳页、登录重定向、
 - **独立性红线**：chrome-devtools 与本技能是两个相互独立的技能——本技能不内嵌、不复制其任何代码或文件，仅通过「约定位置探测 + 环境变量覆盖 + 子进程 CLI 编排 + 产物文件消费」四类指针协作；宿主技能未安装或浏览器不可用时本通道自动停用，其余链路不受影响。
 - **产物契约**：单源取证 JSON 含 `name/url/kind_url/render_kind（CSR 空壳与拦截页判定）/probe.html（渲染后 HTML）/probe.raw（原始响应特征）`；消费端按 `render_kind` 与预验结果过滤。
 
+## 6.2 MCP 调用通道裁决（双通道）
+
+本技能访问手机端 legado MCP 服务按双通道裁决（宿主 2027-01-01 裁决）：
+
+- **通道 A（优先）**：由宿主（Agent 会话）经 dynamic-mcp 连接器中转调用。**分组显示已连接 ≠ 工具可调用**；通道 A 无效判据包含但不限于：分组 `failed`、工具缺失、枚举冻结（`group must be equal to allowed values`）、真机调用失败——任一命中必须**留痕**（记录判据与原始报错）后退化通道 B，不得静默混用。
+- **通道 B（退化）**：技能脚本层直连手机端 App MCP 端点。凭据执行顺序：命令行/环境变量 > 自动探测并消费桥接聚合器配置文件（首位 `D:\Tools\MCP_Bridge\dynamic-mcp.json`，存在即读其 `mcpServers.legado` 的 URL 与 Bearer Token，Web 端点由该主机推导）> 向用户索要地址与 Bearer Token。
+- **红线**：禁止脚本层直连桥接聚合器 HTTP 服务——桥接配置文件仅作凭据来源读取，脚本直连目标恒为手机端 App 端点；通道 A 的中转只发生在宿主层。
+- 通道归属：长任务批量实测、断点续跑与产物落盘由脚本层（通道 B）自治完成；宿主的轻量查询与编排探活可走通道 A，探活失败按上述判据留痕并退化为指示用户/脚本走通道 B。
+
 ## 7. 配置与跨机兼容
 
 1. 端点与凭据来源优先级：**命令行参数 > 环境变量 > 配置文件 > 内置默认值**。
-2. 环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`（直供端点与凭据）、`LEGADO_MCP_CONFIG`（桥接配置文件路径）、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`。
-3. 配置文件：复制 `config.example.json` 为 `config.json` 后按本机填写；留空项走环境变量或自动探测。
+2. 环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`（直供端点与凭据，最高优先）、`LEGADO_MCP_CONFIG`（桥接配置文件路径）、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`。
+3. 配置文件：复制 `config.example.json` 为 `config.json` 后按本机填写；留空项走环境变量或自动探测；未显式指定时按候选链自动探测桥接配置（首位 `D:\Tools\MCP_Bridge\dynamic-mcp.json`，存在即读；详见 `## 6.2` 通道 B 凭据顺序）。
 4. 脚本只依赖标准库，解释器由本机自行管理；文档中的命令统一写作 `python <脚本名>.py`。
 5. 中间产物统一写入工作目录下的 `_work/`，可随时清理后重跑；长任务带检查点与超时上限。
 
