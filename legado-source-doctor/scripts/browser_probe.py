@@ -11,10 +11,12 @@
   new_page → list_pages 锚定新页 → evaluate_script（渲染 DOM 统计 + 原始响应特征）→
   close_page；产物落盘为 <out>/<slug>.json 与 manifest.json。只产取证产物，不产结论。
 - 消费（--mode consume）：把取证产物归一为 browser_evidence.json（items + by_url），
-  供 doctor_fix.py --browser-evidence 消费（CSR 空壳 → webView 候选）与报告消费。
+  并经本技能内置 browser_candidates 纯标准库结构派生可实测候选规则，供 doctor_fix.py
+  --browser-evidence 消费（B1 搜索页 CSR→webView 选项；B2 渲染 DOM→规则候选）与报告消费。
 
 四类指针：技能目录位置（约定 + 环境变量）、CLI 编排入口（技能目录内约定）、
 调试端口状态文件 local-config.json、宿主 CLI 真值（子进程返回值）。不硬编码绝对路径。
+共享风险消解：真值探测不调用会触发 npm install -g 的 cli_run.cjs，daemon 端口不回退硬编码 9223。
 """
 import argparse
 import hashlib
@@ -29,6 +31,8 @@ from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from browser_candidates import (B2_MAX_CANDIDATES, content_is_blocked,  # noqa: E402
+                                derive_candidates, derive_json_candidates, preflight)
 from doctor_common import (dump_json, explore_probe_key, host_of_url, load_json,  # noqa: E402
                            note, page_one_url)
 
@@ -44,6 +48,28 @@ def skill_root():
         return env
     cand = os.path.join(os.path.expanduser("~"), ".workbuddy", "skills", "chrome-devtools")
     return cand if os.path.isdir(cand) else ""
+
+
+def _port_is_real_browser(p):
+    """判断调试端口是否为真实浏览器（对齐宿主 /json/version UA 判据，排除 Electron）。"""
+    opener = build_opener(ProxyHandler({}))
+    try:
+        with opener.open(Request("http://127.0.0.1:%d/json/version" % p), timeout=2) as r:
+            ver = json.loads(r.read(2000).decode("utf-8", "replace") or "{}")
+        ua = str(ver.get("Browser") or "") if isinstance(ver, dict) else ""
+        if ua:
+            if re.search(r"workbuddy|electron", ua, re.I):
+                return False
+            if not re.search(r"chrome|chromium|360|edge|headless", ua, re.I):
+                return False
+        with opener.open(Request("http://127.0.0.1:%d/json" % p), timeout=2) as r:
+            body = r.read(2000).decode("utf-8", "replace")
+    except Exception:
+        return False
+    if "webSocketDebuggerUrl" not in body and "Browser" not in body:
+        return False
+    low = body.lower()
+    return not ("electron" in low or "workbuddy" in low)
 
 
 def _detect_debug_port(skill_dir):
@@ -62,28 +88,30 @@ def _detect_debug_port(skill_dir):
         except Exception:
             pass
     ports.extend(q for q in list(range(9223, 9241)) + [9222] if q not in ports)
-    opener = build_opener(ProxyHandler({}))
     for p in ports:
-        try:
-            with opener.open(Request("http://127.0.0.1:%d/json" % p), timeout=2) as r:
-                body = r.read(2000).decode("utf-8", "replace")
-            if "webSocketDebuggerUrl" not in body and "Browser" not in body:
-                continue
-            low = body.lower()
-            if "electron" in low or "workbuddy" in low:
-                continue
+        if _port_is_real_browser(p):
             return p
-        except Exception:
-            continue
     return 0
 
 
-def _cli_truth_probe(node, cli_run):
-    """浏览器可用性真值探测：宿主 CLI list_pages（其内部确保浏览器运行）。"""
+def _cli_truth_probe(skill_dir, node):
+    """有头浏览器可用性真值探测（零环境副作用）。
+
+    刻意不调用 localization/cli_run.cjs（其全局包缺失时会自动 npm install -g，属未经
+    授权的全局环境改动）；改为先确认全局 CLI bin 已存在，再经 localization/start.cjs
+    （只探测/启动浏览器，不自动安装）写入 local-config.json 并验活实测端口。
+    """
+    start_js = os.path.join(skill_dir, "localization", "start.cjs")
+    if not os.path.isfile(start_js) or not _discover_chrome_devtools_bin(node):
+        return False
     try:
-        proc = subprocess.run([node, cli_run, "list_pages"], capture_output=True,
+        proc = subprocess.run([node, start_js], cwd=skill_dir, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=90)
-        return proc.returncode == 0 and "Pages" in (proc.stdout or "")
+        if proc.returncode != 0:
+            return False
+        cfg = os.path.join(skill_dir, "local-config.json")
+        p = int((load_json(cfg) or {}).get("debugPort") or 0) if os.path.isfile(cfg) else 0
+        return bool(p and _port_is_real_browser(p))
     except Exception:
         return False
 
@@ -107,8 +135,8 @@ def detect_capabilities():
     if not node:
         reasons.append("本机不可用 node（浏览器技能编排依赖 Node 运行时）")
     port = _detect_debug_port(skill_dir) if skill_dir else 0
-    if not port and skill_dir and cli_run and node and _cli_truth_probe(node, cli_run):
-        note("端口探测未命中，宿主 CLI 实测浏览器可用（真值探测裁决）")
+    if not port and skill_dir and cli_run and node and _cli_truth_probe(skill_dir, node):
+        note("端口探测未命中，宿主 start.cjs 实测浏览器可用（真值探测裁决，无自动安装副作用）")
         port = -1
     if not port:
         reasons.append("无可连接的有头浏览器调试端口（9222-9240 无真实浏览器响应，宿主编排实测亦不可用）")
@@ -151,10 +179,14 @@ class BrowserCli(object):
         self.bin = cli_run
         self._binp = _discover_chrome_devtools_bin(node)
 
-    def ensure_daemon(self, port_hint=0):
+    def ensure_daemon(self, port_hint=0, skill_dir=""):
         if self.mode == "daemon" or not self._binp:
             return self.mode == "daemon"
-        port = port_hint if port_hint and port_hint > 0 else 9223
+        # 真值为 -1（宿主自管端口）时不回退硬编码 9223，重新做确定性端口发现
+        port = port_hint if port_hint and port_hint > 0 else (_detect_debug_port(skill_dir) if skill_dir else 0)
+        if not port:
+            note("DAEMON_SKIP: 无确定性调试端口（不回退硬编码 9223）")
+            return False
         args = [self.node, self._binp, "start",
                 "--browserUrl=http://127.0.0.1:%d" % port, "--no-usage-statistics"]
         try:
@@ -215,13 +247,13 @@ _PROBE_JS = r"""async () => {
     const h = await r.text();
     raw = {status: r.status, len: h.length,
            anchors: (h.match(/<a\s[^>]*href=/g) || []).length,
-           sample: h.slice(0, 1500)};
+           sample: h.slice(0, 2000)};
   } catch (e) { raw = {err: String(e).slice(0, 120)}; }
   return {url: location.href, title: document.title,
           linkCount: links.length,
           bodyTextLen: document.body.innerText.length,
           containers: Object.entries(containers).sort((a, b) => b[1] - a[1]).slice(0, 10),
-          raw, html: document.body.outerHTML.slice(0, 60000)};
+          raw, html: document.body.outerHTML.slice(0, 90000)};
 }"""
 
 
@@ -371,33 +403,56 @@ def drive(cli, targets, out_dir):
 
 
 def consume(out_dir):
-    """把逐源取证原文归一为 browser_evidence.json（items + by_url），供 doctor_fix/报告消费。"""
+    """把逐源取证原文归一为 browser_evidence.json（items + by_url），供 doctor_fix/报告消费。
+
+    合规门与消费契约：
+    - 取证目录不存在或取证失败（error / blocked_or_empty / 强拦截标记）时不派生候选，
+      标 compliance_blocked=true，保证「命中访问控制停手」；
+    - 优先消费 raw.sample 的 JSON/JSONP 派生 @json: 候选，否则从渲染 HTML 派生；
+    - candidates 与 preflight 同步限流 B2_MAX_CANDIDATES，保持逐项一一对应。
+    """
     items = []
-    for fn in sorted(os.listdir(out_dir)):
-        if not fn.endswith(".json") or fn in ("manifest.json", "browser_evidence.json"):
-            continue
-        rec = load_json(os.path.join(out_dir, fn))
-        if not isinstance(rec, dict) or "probe" not in rec or not rec.get("bookSourceUrl"):
-            continue
-        probe = rec.get("probe") or {}
-        raw = probe.get("raw") or {}
-        items.append({
-            "bookSourceUrl": rec.get("bookSourceUrl"),
-            "name": rec.get("name"),
-            "stage": rec.get("stage", ""),
-            "target_kind": rec.get("target_kind", ""),
-            "kind_url": rec.get("kind_url", ""),
-            "probe_url": probe.get("url", ""),
-            "title": probe.get("title", ""),
-            "render_kind": rec.get("render_kind", ""),
-            "linkCount": probe.get("linkCount", 0),
-            "bodyTextLen": probe.get("bodyTextLen", 0),
-            "raw_status": raw.get("status") if isinstance(raw, dict) else None,
-            "raw_len": raw.get("len", 0) if isinstance(raw, dict) else 0,
-            "raw_anchors": raw.get("anchors", 0) if isinstance(raw, dict) else 0,
-            "containers": probe.get("containers", []),
-            "error": rec.get("error", ""),
-        })
+    if os.path.isdir(out_dir):
+        for fn in sorted(os.listdir(out_dir)):
+            if not fn.endswith(".json") or fn in ("manifest.json", "browser_evidence.json"):
+                continue
+            rec = load_json(os.path.join(out_dir, fn))
+            if not isinstance(rec, dict) or "probe" not in rec or not rec.get("bookSourceUrl"):
+                continue
+            probe = rec.get("probe") or {}
+            raw = probe.get("raw") or {}
+            html = str(probe.get("html") or "")
+            sample = str(raw.get("sample") or "") if isinstance(raw, dict) else ""
+            blocked = bool(rec.get("error")) or rec.get("render_kind") == "blocked_or_empty" \
+                or content_is_blocked(sample + html)
+            cands, pre = [], []
+            if not blocked:
+                json_cands = derive_json_candidates(sample)
+                cands = json_cands or derive_candidates(html)
+                if cands:
+                    pre = preflight(sample + "\n" + html, cands)[:B2_MAX_CANDIDATES]
+            items.append({
+                "bookSourceUrl": rec.get("bookSourceUrl"),
+                "name": rec.get("name"),
+                "stage": rec.get("stage", ""),
+                "target_kind": rec.get("target_kind", ""),
+                "kind_url": rec.get("kind_url", ""),
+                "probe_url": probe.get("url", ""),
+                "title": probe.get("title", ""),
+                "render_kind": rec.get("render_kind", ""),
+                "compliance_blocked": blocked,
+                "linkCount": probe.get("linkCount", 0),
+                "bodyTextLen": probe.get("bodyTextLen", 0),
+                "raw_status": raw.get("status") if isinstance(raw, dict) else None,
+                "raw_len": raw.get("len", 0) if isinstance(raw, dict) else 0,
+                "raw_anchors": raw.get("anchors", 0) if isinstance(raw, dict) else 0,
+                "containers": probe.get("containers", []),
+                "candidates": [c for c, d in pre if d.get("keep") is not False],
+                "preflight": [d for _, d in pre],
+                "error": rec.get("error", ""),
+            })
+    else:
+        note("BROWSER_EVIDENCE_MISSING:", out_dir, "| 输出空证据，不阻塞链路")
     out = {"generated_by": "browser_probe.py",
            "items": items,
            "by_url": {str(x["bookSourceUrl"]): x for x in items}}
@@ -418,6 +473,10 @@ def main():
     p.add_argument("--limit", type=int, default=0)
     args = p.parse_args()
 
+    # 纯本地消费不探测、不启动常驻服务与浏览器（生命周期最小化）
+    if args.mode == "consume":
+        consume(args.out)
+        return
     caps = detect_capabilities()
     if not caps["available"]:
         note("BROWSER_PROBE_UNAVAILABLE: " + "；".join(caps["reasons"]))
@@ -436,12 +495,9 @@ def main():
             note("NO_TARGETS: 无取证目标（需 --sources 与 --diagnose）")
             return
         cli = BrowserCli(caps["cli_run"], caps["node"], timeout=args.timeout)
-        cli.ensure_daemon(caps["port"])
+        cli.ensure_daemon(caps["port"], caps["skill_dir"])
         note("TARGETS:", len(targets))
         drive(cli, targets, args.out)
-        return
-    if args.mode == "consume":
-        consume(args.out)
 
 
 if __name__ == "__main__":

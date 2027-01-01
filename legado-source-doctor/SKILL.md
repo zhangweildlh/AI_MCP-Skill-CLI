@@ -2,7 +2,7 @@
 name: legado-source-doctor
 description: 阅读（Legado）书源批量体检与自动精修的端到端执行技能：基于 Web/MCP 双服务协同，对书源集合文件或手机端实时书源执行「预筛 + 五链路实测（搜索/详情/目录/正文/JS-规则-正则）+ 规则自动精修 + 真机复验 + 回写与失效源处置」自闭环，并产出数量守恒与证据链报告。关键词：书源体检、书源校验、书源精修、书源修复、验源、修源、失效书源、五链路、check_source、debug_source、书源回写、书源清理。当用户说「批量校验书源」「修一下失效书源」「验源/修源」时触发，或提交书源 JSON、书源目录要求体检时触发。适用于 Legado 书源批量治理与自动修复场景。不适用于单站从零编写新书源、订阅源或朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.5.3"
+  version: "1.5.4"
 ---
 
 # Legado 书源批量体检与自动精修（legado-source-doctor）
@@ -39,7 +39,7 @@ metadata:
 触发条件：连接器未接入、`legado` 分组 `failed`、工具层枚举冻结（`group must be equal to allowed values`），或通道 A 真机调用失败。脚本通道的配置顺序为：
 
 1. 命令行参数（`--mcp-url` / `--mcp-token` / `--mcp-config` / `--web-url`）与环境变量（`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`、`LEGADO_MCP_CONFIG`、`LEGADO_WEB_URL`）优先；
-2. 否则 `doctor_common.load_config()` 自动探测本机桥接配置文件 `D:\Tools\MCP_Bridge\dynamic-mcp.json`（存在即消费其 `mcpServers.legado.url` 与 `headers.Authorization`，并由主机推导 Web 端点；跨机不存在时静默跳过）；
+2. 否则 `doctor_common.load_config()` 自动探测本机桥接配置文件（缺省候选链见 `doctor_common.BRIDGE_CONFIG_CANDIDATES`，可由 `LEGADO_MCP_CONFIG` 覆盖；存在即消费其 `mcpServers.legado.url` 与 `headers.Authorization`，并由主机推导 Web 端点；跨机不存在时静默跳过）；
 3. 以上均不可用时，向用户索要 MCP 地址与 Bearer Token，不臆造、不猜测。
 
 **退化留痕（硬约束）**：每次发生通道切换或自动消费桥接配置，须在报告/日志中如实标注实际通道与配置来源，不得静默降级；两通道均不得绕过访问控制、`UNJUDGED` 独立成桶、真机四链路硬门不变。
@@ -51,7 +51,7 @@ metadata:
 
 两者协作逻辑：**Web 负责「读全量、取基底、保态写回」，MCP 负责「真机判定与复验」**。离线静态检查只负责提前挑出确定性规则缺陷，不作为交付事实。
 
-**第三观测点（可选，证据不裁决）**：`browser_probe.py` 以**零耦合编排**方式调用外部浏览器技能 `chrome-devtools` 与本地有头浏览器（只通过「约定位置/环境变量探测 + 子进程调用其 CLI + 产物消费」四类指针，不内嵌、不复制其代码，不硬编码绝对路径）。首次调用先探测一次：技能未安装或无有头浏览器时打印 `BROWSER_PROBE_UNAVAILABLE` 并优雅降级（退出码 0），不调用、不阻塞。其产物仅作证据（渲染类型、原始响应锚点数、DOM 结构），用于诊断归因与 CSR 空壳的 `webView` 候选；**书源有效/失效与写回权仍唯一归 Web/MCP 真机四链路**。
+**第三观测点（可选，证据不裁决）**：`browser_probe.py` 以**零耦合编排**方式调用外部浏览器技能 `chrome-devtools` 与本地有头浏览器（只通过「约定位置/环境变量探测 + 子进程调用其 CLI + 产物消费」四类指针，不内嵌、不复制其代码，不硬编码绝对路径）。首次调用先探测一次：技能未安装或无有头浏览器时打印 `BROWSER_PROBE_UNAVAILABLE` 并优雅降级（退出码 0），不调用、不阻塞。`--mode consume` 为纯本地消费，不探测、不启动常驻服务与浏览器。其产物仅作证据与候选来源（渲染类型、原始响应锚点数、DOM 结构、经本技能 `browser_candidates` 派生的结构规则），用于诊断归因、B1 `webView` 选项与 B2 规则候选；**书源有效/失效与写回权仍唯一归 Web/MCP 真机四链路**。
 
 ### 2.4 按调用规模分流（通道 A/B 选择矩阵）
 
@@ -111,15 +111,15 @@ metadata:
 | 2 静态规则链 | `doctor_lint.py` | 书源 JSON | `lint.json`（error / warning 明细 + 可修规则标记 + URL 字段 XPath 检查） |
 | 3 真机五链路 | `doctor_check.py` | `prefilter.json` + `lint.json` | `check_result.json`（五链路状态 + VALID / INVALID / UNJUDGED / SKIPPED 判定） |
 | 4 逐源诊断 | `doctor_diagnose.py` | `check_result.json`（+ 可选 `--sources --include-discover-failed`） | `diagnose.json`（失败阶段、错误类别、亚型、故障域、阻断停手标记、出错源码行） |
-| 4.5 浏览器取证（可选） | `browser_probe.py` | `--mode detect` 探测；`--mode drive --sources --diagnose` 取证；`--mode consume` 归一 | `browser_evidence.json`（渲染类型/DOM 统计/原始响应特征；仅证据） |
+| 4.5 浏览器取证（可选） | `browser_probe.py`、`browser_candidates.py` | `--mode detect` 探测；`--mode drive --sources --diagnose` 取证；`--mode consume` 本地归一并派生规则候选 | `browser_evidence.json`（渲染类型/DOM 统计/原始响应特征 + `candidates` / `preflight`；仅证据与候选，不裁决） |
 | 5 自动精修 | `doctor_fix.py` | `diagnose.json` + 基线源（+ 可选 `--browser-evidence`，+ `--fix-explore`） | `fix_result.json`（精修成功集合 + 每次尝试记录 + 失败分类） |
 | 6 回写与报告 | `doctor_writeback.py`、`doctor_report.py` | `fix_result.json` + `check_result.json`（+ 批检前基线快照） | `writeback.json`、`report.json`、`report.md` |
 
-**一键编排（推荐入口）**：`doctor_pipeline.py --run-dir <目录> --from-web`（或 `--sources 书源.json`）按序串起上述七步，产物统一落 run 目录；`--steps` 可只跑子集，`--dry-run` 只打印计划，任一步非零退出即停止。手动分步执行见第 8 节。
+**一键编排（推荐入口）**：`doctor_pipeline.py --run-dir <目录> --from-web`（或 `--sources 书源.json`）按序串起核心七步（0 至 6），并在启用 `--browser-evidence` 时消费可选 4.5 步浏览器取证产物；产物统一落 run 目录；`--steps` 可只跑子集，`--dry-run` 只打印计划，任一步非零退出即停止。手动分步执行见第 8 节。
 
 精修与回写环节的硬约束：
 
-1. **真机硬门**：任何补丁必须经 `debug_source` 四链路全绿才保留，否则立即回滚原源；`verify_strict` 开启（默认）时日志给出统计还必须满足书籍总数 > 0、章节数 > 1；每源最多 `max_fix_rounds` 个候选。
+1. **真机硬门**：任何补丁必须经 `debug_source` 四链路全绿才保留，否则立即回滚原源；`verify_strict` 开启（默认）时日志给出统计还必须满足书籍总数大于 0、章节数大于 1；每源最多 `max_fix_rounds` 个候选。
 2. **保态红线**：写回以 Web 实时源为基底，只覆盖补丁指定的技术字段；用户态 6 字段（`enabled`、`enabledExplore`、`customOrder`、`weight`、`respondTime`、`bookSourceGroup`）逐条保留；提供 `--baseline` 批检前快照时先整库恢复这 6 个字段**外加 `bookSourceComment`**（撤销 `check_source` 写入的分组标记、响应耗时与 `// Error:` 注释污染），写回后读回对照基线差异为 0。
 3. **删除需显式授权**：`doctor_writeback.py` 默认只产出删除清单；须同时给出 `--delete-failed` 与 `--apply` 才执行删除，且支持 `--delete-allowlist` 限定范围。
 4. **未判定不冒充有效**：批次超时或未返回的源记 `UNJUDGED`，不计入通过、不自动删除。
@@ -136,23 +136,24 @@ metadata:
 | `doctor_prefilter.py` | 归一化 + 静态校验 + host 级连通性预筛 + 单次失败不判死 | `--in \| --from-web --out --lint-out` |
 | `doctor_check.py` | 真机五链路批量校验 + UNJUDGED 判定 | `--in --out --lint-in [--batch-size --check-timeout --resume]` |
 | `doctor_diagnose.py` | 逐源真机诊断（阶段/错误码/亚型/故障域/阻断标记/源码行） | `--in --out [--limit --resume --sources --include-discover-failed]` |
-| `browser_probe.py` | 第三观测点：零耦合编排外部 `chrome-devtools` 技能与有头浏览器，探测→取证→消费（仅证据不裁决） | `--mode detect\|drive\|consume [--sources --diagnose --keyword --out --limit --timeout]` |
-| `doctor_fix.py` | 规则自动精修引擎（R1/R2/R3/R4/S1/E1/B1，阻断停手 + 严格复验门） | `--in --sources \| --from-web --out [--fix-explore --only-rules --select --limit --dry-run --resume --max-rounds --browser-evidence]` |
+| `browser_probe.py` | 第三观测点：零耦合编排外部 `chrome-devtools` 技能与有头浏览器，探测→取证→消费（仅证据不裁决；`consume` 纯本地） | `--mode detect\|drive\|consume [--sources --diagnose --keyword --out --limit --timeout]` |
+| `browser_candidates.py` | 渲染 HTML/JSON 结构驱动候选派生与保守预验（纯标准库，独立无外部技能依赖） | 由 `browser_probe --mode consume` 内部调用 |
+| `doctor_fix.py` | 规则自动精修引擎（R1/R2/R3/R4/S1/E1/B1/B2，阻断停手 + 严格复验门） | `--in --sources \| --from-web --out [--fix-explore --only-rules --select --limit --dry-run --resume --max-rounds --browser-evidence]` |
 | `doctor_writeback.py` | 回写覆盖 + 基线保态恢复 + 失效源处置 + 终检 | `--fix --check --out [--baseline --delete-failed --apply --delete-allowlist --save-patched]` |
 | `doctor_report.py` | 数量守恒与证据链报告（含故障域分布、阻断计数、证据完整率、浏览器取证分布） | `--prefilter --check [--diagnose --fix --browser-evidence] --out [--md]` |
 | `doctor_pipeline.py` | 一键编排七步（纯编排，不复制业务逻辑） | `--run-dir (--sources\|--from-web) [--steps all\|… --dry-run --baseline --delete-failed --apply --include-discover-failed --browser-evidence …]` |
-| `selftest.py` | 正式回归自检（78 项纯函数用例、不触网） | `[--json]` |
+| `selftest.py` | 正式回归自检（82 项纯函数用例、不触网） | `[--json]` |
 
-配置优先级：**命令行参数 > 环境变量 > 配置文件 > 本机桥接配置自动发现（`D:\Tools\MCP_Bridge\dynamic-mcp.json`）> 默认值**。环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`、`LEGADO_MCP_CONFIG`、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`、`LEGADO_KEYWORD`、`LEGADO_CONFIG`。
+配置优先级（由高到低）：**命令行参数 → 环境变量 → 配置文件 → 本机桥接配置自动发现（候选链见 `doctor_common.BRIDGE_CONFIG_CANDIDATES`）→ 默认值**。环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`、`LEGADO_MCP_CONFIG`、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`、`LEGADO_KEYWORD`、`LEGADO_CONFIG`。
 
-可写补丁规则（R1 未判空下标 / R2 JSON 尾逗号 / R3 正则误用 / R4 宽松 exploreUrl 归一 / S1 搜索入口变体 / E1 发现规则复用 / B1 浏览器取证 CSR→webView）与不可自动修清单见 `references/判定矩阵与失效口径.md`；吸收来源与实现映射见 `references/方法论与生态参考.md`。
+可写补丁规则（R1 未判空下标 / R2 JSON 尾逗号 / R3 正则误用 / R4 宽松 exploreUrl 归一 / S1 搜索入口变体 / E1 发现规则复用 / B1 浏览器取证 CSR→webView / B2 浏览器渲染 DOM 派生规则候选）与不可自动修清单见 `references/判定矩阵与失效口径.md`；吸收来源与实现映射见 `references/方法论与生态参考.md`。
 
 ## 6. 前置条件
 
 1. 优先确认 WorkBuddy 连接器 `dynamic-mcp` 的 `legado` 分组为 `connected`（通道 A，无需输入凭据）；不可用时退化脚本通道，并按第 2.2 节自动消费本机桥接配置或向用户索要地址与 Bearer Token。
 2. 手机端阅读 App 已开启 Web 服务与 MCP 服务，二者端点可达；MCP 端点需 Bearer Token，可由 App 设置查看。
 3. Web 端点可显式给出（`--web-url`），未给出时按 MCP 主机 + `web_port` 推导。
-4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 78/78 PASS`；不通过时不得进入批量执行。
+4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 82/82 PASS`；不通过时不得进入批量执行。
 5. 批检前用 Web `/getBookSources` 导出一份全量快照作为 `--baseline`；`check_source` 会给失效源写分组标记与响应耗时，回写阶段用它整库恢复用户态并做终检对照。
 6. 第三观测点（可选，非必需）：已安装独立技能 `chrome-devtools` 且本机有可连接的有头浏览器；通过 `browser_probe.py --mode detect` 首次探测，条件不成立自动降级为双通道，不影响本技能任何其他功能。
 
@@ -165,6 +166,7 @@ metadata:
 5. **保态恢复优先**：有 `--baseline` 时先恢复用户态再判差异；无基线时不得声称用户态零差异。
 6. **不做静默降级**：通道 A→B 退化、桥接配置自动消费、脚本失败、通道不可达、超时未判定都要如实记录并停止，不得以「看起来通过」替代真机证据；`UNJUDGED` 独立成桶，不得并入有效或失效。
 7. **第三观测点不裁决**：`browser_probe.py` 的产物只作证据/候选来源，不得据此判有效或失效、不得跳过真机 `debug_source` 复验；命中 `blocked` 的源不送浏览器探测；浏览器侧同样不绕过登录/验证码/付费墙。
+8. **第三观测点零环境副作用**：真值探测不调用会触发 `npm install -g` 的外部 `cli_run.cjs`，改用全局 CLI bin 存在性 + `start.cjs` 实测端口；调试端口须排除 WorkBuddy 自身 Electron 实例，且不回退硬编码 `9223`；纯本地 `consume` 不探测、不启动常驻服务与浏览器。
 
 ## 8. 最小可运行示例
 
@@ -175,7 +177,7 @@ cd <skill目录>/scripts
 python selftest.py
 
 # 校验前快照（回写保态与终检对照）
-curl -s "http://<手机IP>:1122/getBookSources" > run/baseline.json
+curl -s "http://<手机IP>:1122/getBookSources" -o run/baseline.json
 
 python doctor_pipeline.py --run-dir run/20261231 --from-web \
     --baseline run/baseline.json --max-rounds 3
