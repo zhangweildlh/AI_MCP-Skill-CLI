@@ -550,6 +550,86 @@ test_cleanup_tree_check_no_sigpipe() {
   pass "树判据无 grep 快速退出短管道 + tree_in_main_history 辅助函数在位"
 }
 
+# 18) scope 级隔离校验：显式开关下，scope 外无关未提交改动不得阻断开树且不被触碰
+test_wt_add_scope_outside_dirty_allowed() {
+  local pair; pair="$(wt_make_repo)"
+  local ldir="${pair#*|}" wtroot="$(dirname "$ldir")/wt_scope"
+  mkdir -p "$ldir/web-search"
+  echo "tracked" > "$ldir/web-search/a.txt"
+  "$GIT_BIN" -C "$ldir" add -A
+  "$GIT_BIN" -C "$ldir" commit -qm "add scope dir"
+  echo "dirty" > "$ldir/dirty.txt"
+  local out rc
+  out="$("$ROOT_DIR/scripts/sop_worktree_add.sh" "$ldir" --scope web-search --branch feat/isolated \
+    --worktree-root "$wtroot" --allow-outside-scope-dirty --confirm 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && assert_contains "已创建工作树" "$out" \
+     && "$GIT_BIN" -C "$ldir" status --porcelain | grep -Fq "dirty.txt"; then
+    pass "add scope 级隔离: 无关改动不阻断开树且保持原样"
+    return 0
+  fi
+  fail "add scope 级隔离异常 rc=$rc: $out"; return 1
+}
+
+# 19) scope 级隔离校验：目标 scope 内脏改动仍须硬停止
+test_wt_add_scope_inside_dirty_blocked() {
+  local pair; pair="$(wt_make_repo)"
+  local ldir="${pair#*|}"
+  mkdir -p "$ldir/web-search"
+  echo "tracked" > "$ldir/web-search/a.txt"
+  "$GIT_BIN" -C "$ldir" add -A
+  "$GIT_BIN" -C "$ldir" commit -qm "add scope dir"
+  echo "dirty" > "$ldir/web-search/a.txt"
+  local out rc
+  out="$("$ROOT_DIR/scripts/sop_worktree_add.sh" "$ldir" --scope web-search --branch feat/isolated \
+    --allow-outside-scope-dirty --confirm 2>&1)"; rc=$?
+  if [ "$rc" -ne 0 ] && assert_contains "目标 scope [web-search] 存在未提交改动" "$out"; then
+    pass "add scope 内脏改动硬停止: rc=$rc"
+    return 0
+  fi
+  fail "add scope 内脏改动应硬停止 rc=$rc: $out"; return 1
+}
+
+# 20) scope 级隔离开关必须与 --scope 同用（范围不明从严拒绝）
+test_wt_add_scope_switch_requires_scope() {
+  local pair; pair="$(wt_make_repo)"
+  local ldir="${pair#*|}"
+  local out rc
+  out="$("$ROOT_DIR/scripts/sop_worktree_add.sh" "$ldir" --branch feat/isolated \
+    --allow-outside-scope-dirty --confirm 2>&1)"; rc=$?
+  if [ "$rc" -eq 2 ] && assert_contains "必须与 --scope 同用" "$out"; then
+    pass "add scope 隔离开关无 --scope 时 rc=2 拒绝"
+    return 0
+  fi
+  fail "add scope 隔离开关范围校验异常 rc=$rc: $out"; return 1
+}
+
+# 21) --branch 不得重复 --scope 前缀（防分支名污染）
+test_wt_add_branch_scope_prefix_rejected() {
+  local pair; pair="$(wt_make_repo)"
+  local ldir="${pair#*|}"
+  local out rc
+  out="$("$ROOT_DIR/scripts/sop_worktree_add.sh" "$ldir" --scope web-search \
+    --branch feat/web-search-dup --confirm 2>&1)"; rc=$?
+  if [ "$rc" -eq 2 ] && assert_contains "不得重复包含 --scope 前缀" "$out"; then
+    pass "add 重复 scope 前缀 rc=2 拒绝"
+    return 0
+  fi
+  fail "add 重复 scope 前缀校验异常 rc=$rc: $out"; return 1
+}
+
+# 22) 同步计数引用缺失须显式告警，不得静默输出 0 0 伪装为已同步
+test_common_detect_missing_ref_warns() {
+  local pair; pair="$(wt_make_repo)"
+  local ldir="${pair#*|}" out rc
+  "$GIT_BIN" -C "$ldir" update-ref -d "refs/remotes/origin/$MAIN_BRANCH"
+  out="$(cd "$ldir" && bash -c 'export SOP_SELF_DIR="$1/scripts"; source "$1/scripts/lib/sop-common.sh"; _sop_load_config; _sop_detect_local_origin' _ "$ROOT_DIR" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ] && assert_contains "同步计数按 0 0 输出且不可信" "$out" && assert_contains "0 0" "$out"; then
+    pass "common 同步计数引用缺失显式告警(不静默)"
+    return 0
+  fi
+  fail "common 同步计数引用缺失告警异常 rc=$rc: $out"; return 1
+}
+
 # ---------- 注册 ----------
 register_test "W5-add: 仓库内 worktree 根写 exclude(L2核心修复)" test_wt_add_inner_exclude
 register_test "W5-cleanup: 远端 --confirm 真删" test_wt_cleanup_remote_confirm_delete
@@ -571,3 +651,8 @@ register_test "W5-cleanup: 未合并拒绝"         test_wt_cleanup_unmerged_rej
 register_test "W5-cleanup: squash 合并可回收(代理2+删后校验)" test_wt_cleanup_squash_merged
 register_test "W5-cleanup: 树判据无 SIGPIPE 短管道(确定性门禁)" test_cleanup_tree_check_no_sigpipe
 register_test "W5-cleanup: 远端 dry-run 不真删" test_wt_cleanup_remote_dryrun_noop
+register_test "W5-add: scope 级隔离放行无关脏改动" test_wt_add_scope_outside_dirty_allowed
+register_test "W5-add: scope 内脏改动硬停止" test_wt_add_scope_inside_dirty_blocked
+register_test "W5-add: scope 隔离开关须配 --scope" test_wt_add_scope_switch_requires_scope
+register_test "W5-add: 重复 scope 前缀拒绝" test_wt_add_branch_scope_prefix_rejected
+register_test "W5-common: 同步计数引用缺失显式告警" test_common_detect_missing_ref_warns

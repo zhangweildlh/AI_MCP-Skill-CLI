@@ -34,6 +34,10 @@
 #                            AGENTS.md §4.1 的 <name>-<topic>-<TS> 命名；仅允许字母（大小写）/数字/连字符/下划线/空格和简体中文，
 #                            非法值直接以退出码 2 拒绝；未传时维持通用命名 <topic>-<TS>（兼容无 scope 概念的仓库）。
 #     --worktree-root <dir>  可选。工作树根目录；缺省为主仓库下的 worktrees/（与仓库级 .gitignore 的 worktrees/ 一致）。
+#     --allow-outside-scope-dirty
+#                           可选。多独立单元仓库隔离模式：仅要求 --scope 指定目录干净，
+#                           显式豁免其它无关单元的未提交改动（只读列出、不暂存不改写）；
+#                           必须与 --scope 同用，缺省仍要求全仓干净。
 #     --confirm              真正创建工作树。不加则只预览，不改动磁盘。
 #     --dry-run              显式声明预览模式（默认行为）。
 #     -h|--help              打印本帮助并退出。
@@ -50,7 +54,8 @@
 #
 # 【注意事项】
 #   - 默认走预览模式(dry-run)，必须显式加 --confirm 才会真正创建。
-#   - 四道守卫：主仓库须处于 main 且工作区干净；分支名不得与现有冲突；工作树路径不得已存在；
+#   - 四道守卫：主仓库须处于 main 且工作区干净（显式 --allow-outside-scope-dirty 时仅要求
+#     --scope 目录干净，只读列出并保留 scope 外无关改动）；分支名不得与现有冲突；工作树路径不得已存在；
 #     遵循「一分支一工作树」，不同工作树必须检出不同分支。
 #   - 每棵工作树是独立的工作目录，依赖需各自安装（例如 node_modules 不共享）。
 #   - 时间戳一致性（遵循仓库纪律 AGENTS.md §4.1）：创建时一次 `date +%Y%m%d%H%M%S` 生成无分隔符 TS；
@@ -66,6 +71,7 @@ source "$SOP_SELF_DIR/lib/sop-common.sh"
 _sop_load_config
 
 CONFIRM=0
+ALLOW_OUTSIDE=0
 REPO=""
 TOPIC=""
 BRANCH=""
@@ -80,6 +86,7 @@ for a in "$@"; do
     -h|--help) _sop_print_help "${BASH_SOURCE[0]}"; exit 0 ;;
     --confirm) CONFIRM=1 ;;
     --dry-run) CONFIRM=0 ;;
+    --allow-outside-scope-dirty) ALLOW_OUTSIDE=1 ;;
     --topic) NEED_TOPIC=1 ;;
     --branch) NEED_BRANCH=1 ;;
     --scope) NEED_SCOPE=1 ;;
@@ -101,8 +108,17 @@ cur="$(_sop_current_branch)"
 if [ "$cur" != "$MAIN_BRANCH" ]; then
   echo "⛔ 当前分支 [$cur] 非 [$MAIN_BRANCH]。开工作树须基于 main，请先切回 main。"; exit 1
 fi
-# 守卫2: 工作区干净
-if ! _sop_is_clean; then
+# 守卫2: 工作区干净（默认全仓干净；显式 --allow-outside-scope-dirty 时仅要求目标 scope 干净）
+if [ "$ALLOW_OUTSIDE" -eq 1 ]; then
+  if [ -z "$SCOPE" ]; then
+    echo "⛔ --allow-outside-scope-dirty 必须与 --scope 同用（避免隔离范围不明）。"; exit 2
+  fi
+  if ! _sop_is_clean_outside_scope "$SCOPE"; then
+    echo "⛔ 目标 scope [$SCOPE] 存在未提交改动，已硬停止。"; "$GIT_BIN" status --porcelain -- "$SCOPE" | head -20; exit 1
+  fi
+  echo "ℹ️ 已启用 scope 级隔离校验（仅 [$SCOPE] 须干净）；以下 scope 外未提交改动保持原样、不暂存不改写："
+  _sop_status_outside_scope "$SCOPE" | head -20
+elif ! _sop_is_clean; then
   echo "⛔ 主仓库工作区不干净，已硬停止。请先处理未提交改动。"; "$GIT_BIN" status --porcelain | head -20; exit 1
 fi
 # 参数校验
@@ -125,6 +141,10 @@ fi
 #   未传时（兼容无 scope 概念的通用仓库）→ 目录名 = <topic>-<TS>，分支名 = feat/<topic>-<TS>。
 # 若用户给的是裸主题名（无 feat/ 前缀），先归一化，再统一构造。
 if [[ "$BRANCH" != */* ]]; then BRANCH="feat/$BRANCH"; fi
+# 防止 --branch 重复写 --scope 前缀（脚本会自动拼装，重复将污染分支列表）
+if [ -n "${SCOPE:-}" ] && [[ "$BRANCH" == "feat/${SCOPE}-"* ]]; then
+  echo "⛔ --branch 不得重复包含 --scope 前缀 [$SCOPE]（脚本会自动拼装）；请只给剩余主题词。"; exit 2
+fi
 TS="$(date +%Y%m%d%H%M%S)"
 # 目录名基名：--topic 优先，缺省取分支名最后一段；实际目录名追加无分隔符 TS（并按需前缀 scope）。
 if [ -z "$TOPIC" ]; then TOPIC="$(basename "$BRANCH")"; fi
@@ -157,7 +177,10 @@ echo "工作树路径: $WTPATH"
 echo "功能分支: $BRANCH （基于 $MAIN_BRANCH）"
 
 if [ "$CONFIRM" -eq 1 ]; then
-  "$GIT_BIN" fetch "$ORIGIN_REMOTE" >/dev/null 2>&1
+  # 拉取失败须显式报错：不得静默基于可能陈旧的主线创建工作树
+  if ! "$GIT_BIN" fetch "$ORIGIN_REMOTE"; then
+    echo "⛔ 拉取远端 [$ORIGIN_REMOTE] 失败，拒绝基于可能陈旧的主线创建工作树。"; exit 1
+  fi
   mkdir -p "$WTROOT"
   # 让主仓库 git status 不把工作树根视为未跟踪：否则阶段三/五/六的「主仓库须干净」守卫会误触发，
   # 导致本次 add 之后无法合并(merge)/清理(cleanup)。把工作树根（相对仓库根、锚定根目录）写入
@@ -169,7 +192,8 @@ if [ "$CONFIRM" -eq 1 ]; then
   if [ -n "$_gitdir" ] && [ -n "$_wtroot_abs" ] && [ -n "$_repo_abs" ] \
      && [ "${_wtroot_abs#$_repo_abs/}" != "$_wtroot_abs" ]; then
     _wtrel="${_wtroot_abs#$_repo_abs/}"
-    if [ -f "$_gitdir/info/exclude" ] && ! grep -qxF "/$_wtrel/" "$_gitdir/info/exclude" 2>/dev/null; then
+    # 与 sop_worktree_cleanup.sh 同款确定性判据：禁用 grep -q 短管道，防 pipefail 下 SIGPIPE 假阴性
+    if [ -f "$_gitdir/info/exclude" ] && ! grep -Fx -- "/$_wtrel/" "$_gitdir/info/exclude" >/dev/null 2>&1; then
       echo "/$_wtrel/" >> "$_gitdir/info/exclude"
     fi
   fi
@@ -183,4 +207,5 @@ if [ "$CONFIRM" -eq 1 ]; then
 else
   echo "[dry-run] 将执行: git worktree add $WTPATH -b $BRANCH $MAIN_BRANCH （加 --confirm 真正创建）"
   echo "[dry-run] 预览: 将先拉取 origin 最新、创建目录 $WTROOT、并把工作树根（仓库内时）写入主仓库 .git/info/exclude"
+  echo "[dry-run] 注意: 时间戳在正式创建时重新生成，实际路径/分支名以 git worktree list 为准"
 fi
