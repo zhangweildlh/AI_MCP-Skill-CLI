@@ -1,5 +1,10 @@
 ---
 
+## [2027-01-01]
+
+### Fixed
+- **dir/legado-source-doctor：三轮循环审计修复九项确定性缺陷，升级 v1.5.1（配置/判据/安全/协议/取证全链路）**：① `doctor_common.as_bool()` 归一布尔配置，`"false"/"0"/"no"/"off"` 不再被真值函数误判为开启（防 `delete_failed` 等破坏性开关误开）；② `judge_source_status()` 改为「有明确链路失败→失效；无失败但有核心链路状态缺失→未判定」，防部分缺失误判失效并误进删除清单；③ `doctor_pipeline.redact_args()` 脱敏 `--mcp-token`，`plan.json` 与标准输出零明文凭据（执行参数不变）；④ `doctor_diagnose.classify_error()` 将 `SelectorParseException`/`PathNotFoundException` 判定前移到源码行启发式 hint 之前，防误判为 JS 亚型并生成错误补丁；⑤ `doctor_check.replay_ckpt()` 超时批次 URL 不再计入 `done`，续跑可退避重试（同步修正固化错误契约的旧断言）；⑥ `doctor_lint.strip_js()` 增加正则字面量上下文与语句分号边界判别，消除除法误吞括号导致的括号误报与 `JS_REGEX_DIV_TYPO` 漏检；⑦ `doctor_prefilter._rank_update()` 归一 `lastUpdateTime` 数字/字符串排序键，防混合类型比较崩溃；⑧ `browser_probe._slug_of()` 以名称短前缀 + 主键短哈希避免长同名取证产物覆盖，`build_targets()` 回退 URL 时同步校正 `target_kind`；⑨ `doctor_common.select_sse_response()` 按 JSON-RPC `id` 匹配流式响应，防结果后追加通知事件丢响应。`SKILL.md` 用例计数同步 65→73，`selftest.py` 由 65 项扩至 73 项。验证：`selftest.py` 73/73 PASS（唯一入口 `doctor-selftest` PASS=1 FAIL=0）、仓库 `--tier 0,1` 33 OK / 0 FATAL、scoped `--tier 0,1,2,5` 16 OK / 0 FATAL、编译通过、CR=0、凭据脱敏端到端泄漏计数 0、图谱影响面 40 符号全在目标技能内。真机五链路端到端复验（Web/MCP 双服务可达、6 个离线画像真实样本）：七步闭环全跑通，`check_source` 5 源批检 61 秒无超时、诊断 4 源 57 秒、修复门拒绝 1 个未过复验的补丁并回滚、`writeback` 用户态恢复 5 源后 `user_state_diff=0`/`tech_changed=0`、未执行任何删除；报告数量守恒 `balanced=True`；全库 3010 源基线终检 `missing=0/extra=0/field_diffs=0/user_state_diff_count=0`。§7.2 实测列由 `gen-registry-row.cjs --ref HEAD` 复采（17 文件 / 272806 B / 5365 行 / 0 CR / 聚合 md5 `c24ff2bb…`），合并后经 §7.7 唯一入口覆盖部署。契约边界：R1/R2 修补范围仍限定 `.match()[n]` 与裸变量 `JSON.parse`，链式空对象访问（如 `JSON.parse(java.ajax(url)).data.x`）按既有契约判 `NO_PATCH`，不擅自扩大自动修补作用域。
+
 ## [2026-12-31]
 
 ### Changed
