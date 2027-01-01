@@ -403,6 +403,26 @@ def _env_endpoint():
                                   "SKILL.md"), encoding="utf-8").read()
     for kw in ("通道 A", "通道 B", "禁止脚本层直连桥接"):
         assert kw in skill_txt, kw
+    # 调用分流表契约：大结果截断敏感调用强制通道 B；通道 A 截断/不稳定判据与切换留痕
+    for kw in ("调用分流表", "强制通道 B", "truncation_report", "切换通道 B"):
+        assert kw in skill_txt, kw
+    # 截断判定纯函数四态（通道 A 产物判截断与 parse_container_rows 共用单一事实源）
+    from common import truncation_report
+    rep = truncation_report('共 434 条\n[{"id":1},{"id":2}]')
+    assert rep == {"total": 434, "visible": 2, "truncated": True, "empty_signal": False}, rep
+    rep = truncation_report('共 2 条\n[{"id":1},{"id":2}]')
+    assert rep["truncated"] is False and rep["visible"] == 2, rep
+    rep = truncation_report("共 3 条\nApp 内无匹配的发现容器")
+    assert rep["empty_signal"] is True and rep["total"] == 0, rep
+    rep = truncation_report("无首行计数\n[{\"id\":1}]")
+    assert rep["total"] is None and rep["truncated"] is False, rep
+    rep = truncation_report('共 2 条\n[{"id":1},{"broken"')
+    assert rep["truncated"] is True and rep["visible"] == 1, rep
+    # parse_container_rows 复用判定：截断语义与旧行为零回归
+    rows, total, truncated = parse_container_rows('共 434 条\n[{"id":1},{"id":2}]')
+    assert (total, truncated) == (434, True) and len(rows) == 2
+    rows, total, truncated = parse_container_rows("共 2 条\nApp 内无匹配的发现容器")
+    assert (rows, total, truncated) == ([], 0, False)
     # SSE 流式响应按 JSON-RPC id 匹配：结果后追加通知事件不丢响应；无匹配回退末条；空流为空
     from mcp_client import select_sse_response
     sse = ('data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"ok"}]}}\n'
