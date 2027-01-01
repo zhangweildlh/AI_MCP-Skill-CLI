@@ -12,7 +12,7 @@
   精简保留：HTML 解析、CSS 子集、Legado 链式语法（class./tag./id./
   children/索引/排除/伪类）、`##` 三段语义、`@js:` 尾段拼接求值、
   JsonPath 子集与 eval_rule / rule_items 两个入口。
-- 行为口径以 `D:\\Documents\\AI_Work_Temp\\legadoT` 源码知识库为准
+- 行为口径以阅读（Legado）引擎源码语义为准
   （AnalyzeRule.kt 模式判定、ElementsSingle 语法、`##` 第四段 first-match）。
 """
 import re

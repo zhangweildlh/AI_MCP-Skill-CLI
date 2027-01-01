@@ -51,8 +51,12 @@ def main():
 
     note("SYNC_TARGETS:", len(targets))
     if args.dry_run:
-        note("DRY_RUN: 未写入。拟同步源 URL:",
-             [str(s.get("bookSourceUrl")) for s in targets])
+        preview_urls = [str(s.get("bookSourceUrl")) for s in targets]
+        note("DRY_RUN: 未写入。拟同步源 URL:", preview_urls)
+        if args.out:
+            dump_json({"dry_run": True, "targets": len(targets),
+                       "preview_urls": preview_urls}, args.out)
+            note("SAVED:", args.out)
         return
     if not targets:
         note("NO_CHANGES: 无变更源。如确需全量覆盖请显式加 --all")

@@ -46,6 +46,11 @@ def source_state_map(web_sources):
     } for s in data if isinstance(s, dict) and str(s.get("bookSourceUrl") or "").strip()}
 
 
+# 明确连接层死信号；超时/DNS/SSL/URLError 等按未判定处理，不直接判死
+CONN_DEAD_STATUS = ("CONN_FAIL_ConnectionResetError", "CONN_FAIL_ConnectionRefusedError",
+                    "CONN_FAIL_RemoteDisconnected")
+
+
 def live_observations(urls, rounds, workers, timeout):
     """多轮 HTTP 实时复测，返回 (每轮 {url: {"status","code"}}, {url: [PASS/DEAD/UNTESTED]})。"""
     history, obs = [], defaultdict(list)
@@ -58,9 +63,9 @@ def live_observations(urls, rounds, workers, timeout):
                 cur[u] = {"status": st, "code": code}
         history.append(cur)
         for u in urls:
-            code = cur[u]["code"]
-            obs[u].append("PASS" if code is not None and code not in (404, 410)
-                          else ("DEAD" if code in (404, 410) or code is None else "UNTESTED"))
+            code, st = cur[u]["code"], str(cur[u]["status"] or "")
+            obs[u].append("DEAD" if (code in (404, 410) or st in CONN_DEAD_STATUS)
+                          else ("PASS" if code is not None else "UNTESTED"))
         note("LIVE_ROUND %d/%d done=%d" % (rno, rounds, len(cur)))
     return history, obs
 

@@ -13,12 +13,10 @@ from collections import Counter
 import ast
 import os
 import re
-import sys
 import time
 import argparse
 from urllib.parse import urljoin
 
-from mcp_client import MCP
 
 # 站点拦截/人机校验标记（大小写不敏感匹配正文前 4000 字符）
 WAF_MARKERS = ("Verify Yourself", "验证码", "身份验证", "Just a moment", "cf-browser-verification",

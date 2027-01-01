@@ -65,7 +65,7 @@ python -u detect.py --in _work/sources.json --out _work/detect_result.json --tim
     --checkpoint-every 20 --max-seconds 3600
 ```
 
-检测器必须支持分类入口的三种格式：JSON 数组、多行 `标题::URL`、脚本动态生成；并做 URL 归一化（候选项取首个非空、页码占位符替换、相对路径转绝对、前导冒号去除）。长跑中断后加 `--resume` 可跳过 `--out` 中已完成的 URL 续跑。
+检测器必须支持分类入口的三种格式：JSON 数组、多行 `标题::URL`、脚本动态生成；并做 URL 归一化（`<a,b,c>` 候选项按当前页码取第 1 项，首项可为空、页码占位符替换、相对路径转绝对、前导冒号去除）。长跑中断后加 `--resume` 可跳过 `--out` 中已完成的 URL 续跑。
 
 判定归一：日志按 `classify_detect_log` 归为四个分桶——通过、失败、无可用入口、未判定。拿不到「书籍总数」一律记未判定（`NO_RESULT` / `TOOL_ERROR`），不得当成空列表或失败；只有拿到「书籍总数」且为 0 才算规则失效。
 
@@ -196,12 +196,12 @@ python explore_pipeline.py --file "<权威书源.json>" --group "<目标容器�
 ```bash
 python -u prune_dead_containers.py --file "<权威书源.json>" --detect _work/detect_result.json \
     --retry _work/retry_focused.json --connectivity _work/connectivity_result.json \
-    --container-group "<目标容器分组名>" --recheck-live --dry-run --out _work/prune_preview.json
+    --container-group "<目标容器分组名>" --recheck-live --rounds 2 --dry-run --out _work/prune_preview.json
 ```
 
-保护集优先；非 http(s) 主键排除在查询范围外；执行后核对容器总数增量与预期一致，并重跑阶段 6 终检确认通过源覆盖率不下降。
+保护集优先；非 http(s) 主键排除在查询范围外；执行后核对容器总数增量与预期一致，并重跑阶段 6 终检确认通过源覆盖率不下降。稳定性门：仅 HTTP 404/410 或连续 `--rounds` 轮 `STABLE_DEAD` 才进入删除清单，超时与证据不足一律保留。
 
-破坏性门：不加 `--dry-run` 时脚本只落预览并报 `NEEDS_ALLOW_DESTRUCTIVE`，必须同时显式给 `--apply --allow-destructive` 才真正删除；`--dry-run` 与 `--apply` 互斥。未提供 `--web-sources` 时书源状态视为未知，不下 `SOURCE_NOT_FOUND` 判据。
+破坏性门：不加 `--dry-run` 时脚本只落预览并报 `NEEDS_ALLOW_DESTRUCTIVE`，必须同时显式给 `--apply --allow-destructive` 才真正删除；`--dry-run` 与 `--apply` 互斥。本脚本不查询书源状态，不下 `SOURCE_NOT_FOUND` 判据（书源状态三态仅由 `diagnose_containers.py --web-sources` 承担）。
 
 ### 3.2 容器失效分层诊断与修复闭环
 

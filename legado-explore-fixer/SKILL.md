@@ -18,18 +18,8 @@ metadata:
 | 判定口径：什么算通过、什么算失效 | `## 4. 判定口径` |
 | 七个阶段各自做什么 | `## 5. 阶段流程` |
 | 每个脚本的职责与参数 | `## 6. 脚本索引` |
-| 浏览器取证通道如何启用与编排 | `## 6.1 浏览器取证通道` |
-| 端点、凭据、路径如何配置 | `## 6.1 浏览器取证通道（外部技能编排，非内置依赖）
-
-App 引擎与本机直探双通道失败时（CSR 空壳页、登录重定向、接口拦截），可启用**第三观测点**：本地有头浏览器。该通道经**外部技能编排**实现，契约如下：
-
-- **探测前置（首次调用前执行一次）**：`python browser_probe.py --mode detect`——依次探测 ① 宿主环境中是否安装 chrome-devtools 技能（约定位置 `~/.workbuddy/skills/chrome-devtools`，可用环境变量 `CHROME_DEVTOOLS_SKILL_DIR` 显式指定，不硬编码路径）；② 其 CLI 编排入口 `localization/cli_run.cjs` 就绪；③ 本地有头浏览器调试端口可连接（指针消费宿主技能 `local-config.json` 的端口，扫描 9222-9240 兜底）。任一不成立 → 输出 `BROWSER_PROBE_UNAVAILABLE` 并以退出码 0 结束（优雅降级，不报错、不阻塞链路）；成立 → `BROWSER_PROBE_READY` 后方可调用。
-- **编排（取证）**：`python browser_probe.py --mode drive --sources _work/sources.json --detect _work/detect_result.json --out _work/browser_probe`——自动选取非 PASS 源的分类入口，经宿主技能 CLI 以子进程方式驱动有头浏览器逐源取证（渲染 DOM 统计、原始响应特征 CSR 判定），产物落 `<out>/<源名>.json` 与 `manifest.json`。只产取证产物，不产结论。
-- **消费（候选）**：`python browser_probe.py --mode consume --out _work/browser_probe`——读取证产物派生候选规则并过 `rule_sim` 预验，输出与探测候选同构的 `candidates_from_browser.json`，可并入精修链路实测。
-- **独立性红线**：chrome-devtools 与本技能是两个相互独立的技能——本技能不内嵌、不复制其任何代码或文件，仅通过「约定位置探测 + 环境变量覆盖 + 子进程 CLI 编排 + 产物文件消费」四类指针协作；宿主技能未安装或浏览器不可用时本通道自动停用，其余链路不受影响。
-- **产物契约**：单源取证 JSON 含 `name/url/kind_url/render_kind（CSR 空壳与拦截页判定）/probe.html（渲染后 HTML）/probe.raw（原始响应特征）`；消费端按 `render_kind` 与预验结果过滤。
-
-## 7. 配置与跨机兼容` |
+| 浏览器取证通道如何启用与编排 | `## 6.1 浏览器取证通道（外部技能编排，非内置依赖）` |
+| 端点、凭据、路径如何配置 | `## 7. 配置与跨机兼容` |
 | 哪些动作必须人工确认 | `## 8. 红线与人工确认点` |
 
 配套 references 位于技能根目录的 references 目录，共三篇：发现链路阶段细则、容器准入剔除与五层判据、方法论与生态参考。
@@ -143,6 +133,16 @@ App 引擎与本机直探双通道失败时（CSR 空壳页、登录重定向、
 | 阶段 6+++ | `align_file_from_web.py` | 按手机端实时态对齐权威文件，二次抓取确认后按原范围对齐 |
 | 编排 | `explore_pipeline.py` | 一键编排 14 步（collect→lint→consistency→detect→retry→probe→refine→apply→sync→connectivity→coverage→append→verify→report），计划纯函数生成、逐步 fail-fast、写操作默认预览 |
 | 兼容路径 | `retry_entries.py`、`sync_to_app.py`、`rebuild_containers.py`、`append_containers.py`、`verify.py`、`batch_check_source.py` | Web 服务不可用或需要清空重建时的替代路径；参数以 `--help` 为准 |
+
+## 6.1 浏览器取证通道（外部技能编排，非内置依赖）
+
+App 引擎与本机直探双通道失败时（CSR 空壳页、登录重定向、接口拦截），可启用**第三观测点**：本地有头浏览器。该通道经**外部技能编排**实现，契约如下：
+
+- **探测前置（首次调用前执行一次）**：`python browser_probe.py --mode detect`——依次探测 ① 宿主环境中是否安装 chrome-devtools 技能（约定位置 `~/.workbuddy/skills/chrome-devtools`，可用环境变量 `CHROME_DEVTOOLS_SKILL_DIR` 显式指定，不硬编码路径）；② 其 CLI 编排入口 `localization/cli_run.cjs` 就绪；③ 本地有头浏览器调试端口可连接（指针消费宿主技能 `local-config.json` 的端口，扫描 9222-9240 兜底）。任一不成立 → 输出 `BROWSER_PROBE_UNAVAILABLE` 并以退出码 0 结束（优雅降级，不报错、不阻塞链路）；成立 → `BROWSER_PROBE_READY` 后方可调用。
+- **编排（取证）**：`python browser_probe.py --mode drive --sources _work/sources.json --detect _work/detect_result.json --out _work/browser_probe`——自动选取非 PASS 源的分类入口，经宿主技能 CLI 以子进程方式驱动有头浏览器逐源取证（渲染 DOM 统计、原始响应特征 CSR 判定），产物落 `<out>/<源名>.json` 与 `manifest.json`。只产取证产物，不产结论。
+- **消费（候选）**：`python browser_probe.py --mode consume --out _work/browser_probe`——读取证产物派生候选规则并过 `rule_sim` 预验，输出与探测候选同构的 `candidates_from_browser.json`，可并入精修链路实测。
+- **独立性红线**：chrome-devtools 与本技能是两个相互独立的技能——本技能不内嵌、不复制其任何代码或文件，仅通过「约定位置探测 + 环境变量覆盖 + 子进程 CLI 编排 + 产物文件消费」四类指针协作；宿主技能未安装或浏览器不可用时本通道自动停用，其余链路不受影响。
+- **产物契约**：单源取证 JSON 含 `name/url/kind_url/render_kind（CSR 空壳与拦截页判定）/probe.html（渲染后 HTML）/probe.raw（原始响应特征）`；消费端按 `render_kind` 与预验结果过滤。
 
 ## 7. 配置与跨机兼容
 

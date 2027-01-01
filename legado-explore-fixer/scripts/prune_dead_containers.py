@@ -4,44 +4,56 @@
 判据统一由 common.container_prune_verdict 定义（唯一事实源）：
 - 保护集：detect PASS 或 retry PASS_BY_REORDER 的源一律保留（HTTP 偶发失败不删）；
 - DEAD_LINK：HTTP 明确 404 / 410；
-- DEAD_NET：HTTP 连接失败且实测为 NETWORK_RESET / NO_RESULT / FAIL（非 PASS）；
-- INVALID_RULE：实测 FAIL / NO_KIND_URL 且多入口复测未通过；
-- UNTESTED：证据不足一律保留。
---recheck-live 开启时，对既有容器对应的 URL 实时复测 HTTP 连通性并刷新证据，
-但仍遵循保护集优先，不用瞬时失败推翻已验证结论。默认范围仅 --file 权威源对应的
-容器，不触碰其他分组与未知源；非 HTTP(s) 主键排除出 search 精确范围。
+- DEAD_NET：明确的连接层网络死（重置/拒绝/SSL/DNS 或 NETWORK_RESET），仍须多轮稳定证据；
+- INVALID_RULE：实测 FAIL / NO_KIND_URL 且多入口复测未通过，仍须多轮稳定证据；
+- UNTESTED：证据不足、站点侧不可修与鉴权/验证码类一律保留，不写成源已死。
+--recheck-live 开启时，对既有容器对应的 URL 做 --rounds 轮实时 HTTP 复测并刷新证据；
+仅 HTTP 404/410 或连续多轮 STABLE_DEAD 才进入剔除清单，保护集优先，不用瞬时
+失败推翻已验证结论。默认范围仅 --file 权威源对应的容器，不触碰其他分组与未知源；
+非 HTTP(s) 主键排除出 search 精确范围。
 
 用法：
   python prune_dead_containers.py --file "D:/x.json" \
       --detect _work/detect_result.json --retry _work/retry_focused.json \
       --connectivity _work/connectivity_result.json \
-      --container-group "🔞第一版主－ZW" --recheck-live --dry-run \
+      --container-group "<目标容器分组名>" --recheck-live --rounds 2 --dry-run \
       --out _work/prune_preview.json
 # 审查清单后去掉 --dry-run 正式剔除
 """
 import argparse
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from common import (container_coverage, container_count, dump_json, has_group,
                     is_http_source_key, load_json, load_verdict_indexes, note,
                     existing_container_recheck_plan)
+from container_rules import stability_verdict
 from mcp_client import MCP
 from url_connectivity import probe
 
+# 明确连接层死信号；超时/DNS/SSL/URLError 等按未判定处理，不直接判死
+CONN_DEAD_STATUS = ("CONN_FAIL_ConnectionResetError", "CONN_FAIL_ConnectionRefusedError",
+                    "CONN_FAIL_RemoteDisconnected")
 
-def recheck_live(urls, workers, timeout):
-    """对既有容器 URL 实时复测连通性，返回 {url: {"status":..., "code":...}}。"""
-    live = {}
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-        futs = [ex.submit(probe, u, timeout) for u in urls]
-        for f in as_completed(futs):
-            u, st, code = f.result()
-            live[u] = {"status": st, "code": code}
-    dead = sum(1 for d in live.values() if d["code"] in (404, 410) or d["code"] is None)
-    note("RECHECK_LIVE:", len(live), "LIVE_DEAD:", dead)
-    return live
+
+def recheck_live(urls, workers, timeout, rounds=2):
+    """多轮实时复测连通性，返回 (最新一轮 {url: {"status","code"}}, {url: [PASS/DEAD/UNTESTED]})。"""
+    history, obs = [], defaultdict(list)
+    for rno in range(1, max(1, rounds) + 1):
+        cur = {}
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            futs = [ex.submit(probe, u, timeout) for u in urls]
+            for f in as_completed(futs):
+                u, st, code = f.result()
+                cur[u] = {"status": st, "code": code}
+        history.append(cur)
+        for u in urls:
+            code, st = cur[u]["code"], str(cur[u]["status"] or "")
+            obs[u].append("DEAD" if (code in (404, 410) or st in CONN_DEAD_STATUS)
+                          else ("PASS" if code is not None else "UNTESTED"))
+        note("RECHECK_LIVE_ROUND %d/%d done=%d" % (rno, rounds, len(cur)))
+    return history[-1], obs
 
 
 def main():
@@ -52,7 +64,9 @@ def main():
     p.add_argument("--connectivity", help="url_connectivity.py 输出")
     p.add_argument("--container-group", default="", help="只处理该容器分组；留空=全部")
     p.add_argument("--recheck-live", action="store_true",
-                   help="对既有容器 URL 实时复测 HTTP 连通性并刷新证据（保护集仍优先）")
+                   help="对既有容器 URL 多轮实时复测 HTTP 连通性并刷新证据（保护集仍优先）")
+    p.add_argument("--rounds", type=int, default=2,
+                   help="--recheck-live 复测轮次（>=2 才允许判 STABLE_DEAD）")
     p.add_argument("--recheck-workers", type=int, default=16)
     p.add_argument("--recheck-timeout", type=int, default=10)
     p.add_argument("--batch-size", type=int, default=50)
@@ -82,9 +96,12 @@ def main():
         load_json(args.retry) if args.retry else None,
         load_json(args.connectivity) if args.connectivity else None)
 
+    observations = {}
     if args.recheck_live:
+        live, observations = recheck_live(urls, args.recheck_workers,
+                                          args.recheck_timeout, args.rounds)
         conn = dict(conn)
-        conn.update(recheck_live(urls, args.recheck_workers, args.recheck_timeout))
+        conn.update(live)
 
     m = MCP()
     before_total = container_count(m)
@@ -92,7 +109,24 @@ def main():
     plan = existing_container_recheck_plan(urls, cov, detect, retry, conn,
                                            args.container_group, has_group_fn=has_group)
     rows, to_delete = plan["rows"], plan["to_delete"]
-    verdict_dist = plan["verdict_dist"]
+
+    # 稳定性收敛：HTTP 404/410 明确死链直接剔除；其余须连续多轮 STABLE_DEAD 才允许剔除
+    row_by_url = {r["url"]: r for r in rows}
+    stable_to_delete = []
+    for x in to_delete:
+        if x["action"] == "DEAD_LINK":
+            stable_to_delete.append(x)
+            continue
+        st, _ = stability_verdict(observations.get(x["url"]))
+        if st == "STABLE_DEAD":
+            stable_to_delete.append(x)
+        else:
+            row = row_by_url.get(x["url"])
+            if row:
+                row["action"] = "UNTESTED"
+                row["reason"] = "STABILITY_" + st
+    to_delete = stable_to_delete
+    verdict_dist = dict(Counter(r["action"] for r in rows))
 
     note("SCOPE_URLS:", len(urls), "COVERED_URLS:", len(rows))
     note("VERDICT_DIST:", verdict_dist)
@@ -104,7 +138,7 @@ def main():
         note("DRY_RUN: 未删除任何容器")
         if args.out:
             dump_json({"before_total": before_total, "dry_run": True,
-                       "recheck_live": args.recheck_live,
+                       "recheck_live": args.recheck_live, "rounds": args.rounds,
                        "verdict_dist": verdict_dist,
                        "to_delete": to_delete, "rows": rows}, args.out)
             note("SAVED:", args.out)

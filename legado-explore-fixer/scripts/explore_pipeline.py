@@ -21,7 +21,6 @@
       --run-dir _work --steps collect,lint,detect,retry,probe,refine,apply
 """
 import argparse
-import json
 import os
 import subprocess
 import sys

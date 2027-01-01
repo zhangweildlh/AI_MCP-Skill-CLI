@@ -21,7 +21,7 @@ import sys
 
 from common import (classify_detect_log, classify_explore, container_admission_verdict,
                     container_count, container_coverage, container_prune_verdict,
-                    existing_container_recheck_plan, eval_page_expr, extract_js_urls,
+                    existing_container_recheck_plan, extract_js_urls,
                     has_group, is_unfixable_reason, lenient_json, load_verdict_indexes,
                     parse_container_rows, parse_kinds, parse_url_options, resolve_url,
                     root_cause, loads_lax, split_url_options,
@@ -33,8 +33,7 @@ from browser_probe import (_parse_selected_page_id, build_targets, consume,
                            detect_capabilities)
 from container_rules import (classify_container_fields, classify_http,
                              diagnose_container, stability_verdict)
-from explore_lint import (browser_api_issues, java_api_issues, lint_explore_url,
-                          lint_js_block, lint_rule_explore, lint_rule_value, lint_source,
+from explore_lint import (browser_api_issues, java_api_issues, lint_js_block, lint_rule_value, lint_source,
                           lint_sources, rhino_issues, strip_js)
 from explore_pipeline import ALL_STEPS, build_plan
 from explore_report import build_report, render_md
@@ -125,8 +124,8 @@ def test_container_count_failsafe():
 
 
 def test_has_group():
-    assert has_group("A,🔞第一版主－ZW", "🔞第一版主－ZW")
-    assert has_group("网络小说", "🔞第一版主－ZW") is False
+    assert has_group("A,测试分组A", "测试分组A")
+    assert has_group("网络小说", "测试分组A") is False
     assert has_group("网络小说", "") is True
 
 
@@ -205,9 +204,23 @@ def test_container_prune_asymmetry():
     assert container_prune_verdict(
         "http://l.com", {}, {},
         {"http://l.com": {"status": "HTTP_410", "code": 410}})[0] == "DEAD_LINK"
+    # 未判定 + 无明确网络死证据 → 保留（证据不足一律保留，不写成源已死）
     assert container_prune_verdict(
         "http://n.com", {"http://n.com": {"status": "NO_RESULT"}}, {},
-        {"http://n.com": {"status": "CONN_FAIL_URLError", "code": None}})[0] == "DEAD_NET"
+        {"http://n.com": {"status": "CONN_FAIL_URLError", "code": None}})[0] == "UNTESTED"
+    # 超时同样属证据不足，不得判死
+    assert container_prune_verdict(
+        "http://t.com", {"http://t.com": {"status": "NO_RESULT"}}, {},
+        {"http://t.com": {"status": "CONN_FAIL_TimeoutError", "code": None}})[0] == "UNTESTED"
+    # 明确连接层网络死 → DEAD_NET（仍须上层多轮稳定性收敛）
+    assert container_prune_verdict(
+        "http://r.com", {"http://r.com": {"status": "NO_RESULT"}}, {},
+        {"http://r.com": {"status": "CONN_FAIL_ConnectionResetError", "code": None}})[0] == "DEAD_NET"
+    # 鉴权/站点侧不可修 → 保留，不写成规则失效或网络死
+    assert container_prune_verdict(
+        "http://auth.com", {"http://auth.com": {"status": "FAIL", "reason": "LOGIN_REQUIRED"}},
+        {"http://auth.com": {"retry_status": "STILL_FAIL", "retry_reasons": ["LOGIN_REQUIRED"]}},
+        {})[0] == "UNTESTED"
     assert container_prune_verdict(
         "http://i.com", {"http://i.com": {"status": "NO_KIND_URL"}}, {},
         {"http://i.com": {"status": "HTTP_200", "code": 200}})[0] == "INVALID_RULE"
@@ -216,20 +229,25 @@ def test_container_prune_asymmetry():
 def test_existing_container_recheck_plan():
     urls = ["http://dead.com", "http://keep.com", "http://untested.com"]
     cov = {
-        "http://dead.com": [{"id": 1, "groupName": "A,🔞第一版主－ZW"},
+        "http://dead.com": [{"id": 1, "groupName": "A,测试分组A"},
                             {"id": 2, "groupName": "B"}],
         "http://keep.com": [{"id": 3, "groupName": "A"}],
         "http://untested.com": [{"id": 4, "groupName": "A"}],
     }
     d = {"http://dead.com": {"status": "NO_RESULT"},
          "http://keep.com": {"status": "PASS"}}
-    c = {"http://dead.com": {"status": "CONN_FAIL_URLError", "code": None}}
-    plan = existing_container_recheck_plan(urls, cov, d, {}, c, "🔞第一版主－ZW")
+    c = {"http://dead.com": {"status": "HTTP_410", "code": 410}}
+    plan = existing_container_recheck_plan(urls, cov, d, {}, c, "测试分组A")
     assert [x["id"] for x in plan["to_delete"]] == [1]
-    assert plan["verdict_dist"] == {"DEAD_NET": 1}
+    assert plan["verdict_dist"] == {"DEAD_LINK": 1}
     plan_all = existing_container_recheck_plan(urls, cov, d, {}, c)
     assert [x["id"] for x in plan_all["to_delete"]] == [1, 2]
-    assert plan_all["verdict_dist"] == {"DEAD_NET": 1, "KEEP": 1, "UNTESTED": 1}
+    assert plan_all["verdict_dist"] == {"DEAD_LINK": 1, "KEEP": 1, "UNTESTED": 1}
+    # 未判定 + 无明确网络死证据：不得进入剔除清单
+    c_weak = {"http://dead.com": {"status": "CONN_FAIL_URLError", "code": None}}
+    plan_weak = existing_container_recheck_plan(urls, cov, d, {}, c_weak)
+    assert plan_weak["to_delete"] == []
+    assert plan_weak["verdict_dist"] == {"UNTESTED": 2, "KEEP": 1}
 
 
 def test_http_and_field_classification():

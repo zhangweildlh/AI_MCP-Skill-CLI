@@ -16,7 +16,6 @@
       --refresh-cache _work/web_sources.json --out _work/align_result.json
 """
 import argparse
-import json
 import shutil
 from datetime import datetime
 

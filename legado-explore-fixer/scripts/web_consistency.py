@@ -10,7 +10,6 @@ Web /getBookSources 流式返回全库（无 MCP 字符截断），适合作为�
       [--web-url http://host:1122] [--json-out _work/consistency.json]
 """
 import argparse
-import json
 import sys
 
 from common import dump_json, load_json, url_boundary_report

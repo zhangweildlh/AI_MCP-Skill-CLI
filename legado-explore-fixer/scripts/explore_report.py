@@ -104,11 +104,11 @@ def build_report(sources=None, detect=None, retry=None, refine=None, append=None
             "stability": dict(Counter(x.get("stability") for x in items)),
         }
 
-    # 数量守恒：总数 = 各检测分桶之和 + 未检测
+    # 数量守恒：总数 = 各检测分桶之和 + 未检测；不允许用 max(0,...) 掩盖重复/多检
     bucket_total = sum(buckets.values())
     not_tested = None
     if total_sources is not None:
-        not_tested = max(0, total_sources - len(det))
+        not_tested = total_sources - len(det)
     conservation = {
         "total_sources": total_sources,
         "detected": len(det),
@@ -118,7 +118,8 @@ def build_report(sources=None, detect=None, retry=None, refine=None, append=None
         "unjudged": buckets.get("UNJUDGED", 0),
         "not_tested": not_tested,
         "balanced": (total_sources is None) or
-                    (sum(buckets.values()) + (not_tested or 0) == total_sources),
+                    (bucket_total == len(det) and not_tested >= 0 and
+                     bucket_total + not_tested == total_sources),
     }
 
     # 证据链：检测行是否同时具备状态与（非 PASS 时）根因
