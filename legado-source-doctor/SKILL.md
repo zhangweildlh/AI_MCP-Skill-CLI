@@ -2,7 +2,7 @@
 name: legado-source-doctor
 description: 阅读（Legado）书源批量体检与自动精修的端到端执行技能：基于 Web/MCP 双服务协同，对书源集合文件或手机端实时书源执行「预筛 + 五链路实测（搜索/详情/目录/正文/JS-规则-正则）+ 规则自动精修 + 真机复验 + 回写与失效源处置」自闭环，并产出数量守恒与证据链报告。关键词：书源体检、书源校验、书源精修、书源修复、验源、修源、失效书源、五链路、check_source、debug_source、书源回写、书源清理。当用户说「批量校验书源」「修一下失效书源」「验源/修源」时触发，或提交书源 JSON、书源目录要求体检时触发。适用于 Legado 书源批量治理与自动修复场景。不适用于单站从零编写新书源、订阅源或朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.5.0"
+  version: "1.5.1"
 ---
 
 # Legado 书源批量体检与自动精修（legado-source-doctor）
@@ -103,7 +103,7 @@ metadata:
 | `doctor_writeback.py` | 回写覆盖 + 基线保态恢复 + 失效源处置 + 终检 | `--fix --check --out [--baseline --delete-failed --apply --delete-allowlist --save-patched]` |
 | `doctor_report.py` | 数量守恒与证据链报告（含故障域分布、阻断计数、证据完整率、浏览器取证分布） | `--prefilter --check [--diagnose --fix --browser-evidence] --out [--md]` |
 | `doctor_pipeline.py` | 一键编排七步（纯编排，不复制业务逻辑） | `--run-dir (--sources\|--from-web) [--steps all\|… --dry-run --baseline --delete-failed --apply --include-discover-failed --browser-evidence …]` |
-| `selftest.py` | 正式回归自检（65 项纯函数用例、不触网） | `[--json]` |
+| `selftest.py` | 正式回归自检（73 项纯函数用例、不触网） | `[--json]` |
 
 配置优先级：**命令行参数 > 环境变量 > 配置文件 > 默认值**。环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`、`LEGADO_MCP_CONFIG`、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`、`LEGADO_KEYWORD`、`LEGADO_CONFIG`。
 
@@ -114,7 +114,7 @@ metadata:
 1. 手机端阅读 App 已开启 Web 服务与 MCP 服务，二者端点可达。
 2. MCP 端点需 Bearer Token；可由 App 设置查看，或使用桥接配置文件（`--mcp-config` / `LEGADO_MCP_CONFIG`，JSON 内 `mcpServers.legado.url` 与 `headers.Authorization` 会被自动读取）。
 3. Web 端点可显式给出（`--web-url`），未给出时按 MCP 主机 + `web_port` 推导。
-4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 65/65 PASS`；不通过时不得进入批量执行。
+4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 73/73 PASS`；不通过时不得进入批量执行。
 5. 批检前用 Web `/getBookSources` 导出一份全量快照作为 `--baseline`；`check_source` 会给失效源写分组标记与响应耗时，回写阶段用它整库恢复用户态并做终检对照。
 6. 第三观测点（可选，非必需）：已安装独立技能 `chrome-devtools` 且本机有可连接的有头浏览器；通过 `browser_probe.py --mode detect` 首次探测，条件不成立自动降级为双通道，不影响本技能任何其他功能。
 

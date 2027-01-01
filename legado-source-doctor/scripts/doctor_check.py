@@ -139,7 +139,9 @@ def replay_ckpt(lines):
         except Exception:
             continue
         urls = rec.get("batch_urls") or []
-        done.update(urls)
+        # 超时批次未取得结论，续跑时须允许退避重试；已确认的 bad/good/missing 才计入 done
+        timed_urls = set(urls) if rec.get("timed_out") else set()
+        done.update(u for u in urls if u not in timed_urls)
         done.update(rec.get("missing") or [])
         bad.update(rec.get("bad") or {})
         good.extend(rec.get("good") or [])

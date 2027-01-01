@@ -124,14 +124,47 @@ REQUIRED_RULE_KEYS = {
 }
 
 
+_REGEX_CONTEXT_KEYWORDS = ("return", "case", "throw", "typeof", "void", "in", "of",
+                           "new", "delete", "yield", "await", "else", "do")
+
+
+def _regex_literal_at(text, start):
+    """判断 text[start] 处的 '/' 是否位于允许正则字面量的表达式起始上下文。
+
+    除法表达式（如 `a / b`）之前的非空白字符是值结尾（标识符、右括号、引号等），
+    不能当作正则字面量起始；否则会把跨越两个除号的中间代码整段剥离。
+    """
+    j = start - 1
+    while j >= 0 and text[j].isspace():
+        j -= 1
+    if j < 0:
+        return True
+    prev = text[j]
+    if prev in "(,=:[!&|?{};+-*%~^<>":
+        return True
+    if prev.isalnum() or prev in "_$)]}\"'`":
+        k = j
+        while k >= 0 and (text[k].isalnum() or text[k] in "_$"):
+            k -= 1
+        return text[k + 1:j + 1] in _REGEX_CONTEXT_KEYWORDS
+    return False
+
+
 def strip_js(code):
     """剥离模板串、字符串、正则字面量与注释（保留换行，使行号对齐原文）。"""
     def blank(m):
         return re.sub(r"[^\n]", " ", m.group(0))
+
+    def blank_regex(m):
+        # 起始位置须为表达式上下文，且正则字面量不跨语句分号（排除 `a / b ... ; c / d` 误配）
+        if ";" in m.group(0)[1:] or not _regex_literal_at(out, m.start()):
+            return m.group(0)
+        return blank(m)
+
     out = re.sub(r"`[^`\\]*(?:\\.[^`\\]*)*`", blank, code)
     out = re.sub(r'"[^"\n\\]*(?:\\.[^"\n\\]*)*"', blank, out)
     out = re.sub(r"'[^'\n\\]*(?:\\.[^'\n\\]*)*'", blank, out)
-    out = re.sub(r"/[^/\n\\*][^/\n\\]*(?:\\.[^/\n\\]*)*/[gimsuy]*", blank, out)
+    out = re.sub(r"/[^/\n\\*][^/\n\\]*(?:\\.[^/\n\\]*)*/[gimsuy]*", blank_regex, out)
     out = re.sub(r"/\*[\s\S]*?\*/", blank, out)
     out = re.sub(r"//[^\n]*", blank, out)
     return out

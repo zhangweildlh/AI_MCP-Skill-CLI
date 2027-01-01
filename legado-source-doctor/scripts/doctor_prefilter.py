@@ -61,6 +61,13 @@ def classify(item, probe):
     return "NEED_CHECK", ""
 
 
+def _rank_update(value):
+    """把 lastUpdateTime 归一为可比较排序键，兼容数字时间戳与字符串时间。"""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (1, float(value), "")
+    return (0, 0.0, str(value or ""))
+
+
 def main():
     p = argparse.ArgumentParser(description="书源预筛：归一化 + 静态校验 + 连通性")
     p.add_argument("--in", dest="inp", help="本地书源集合 JSON")
@@ -93,7 +100,8 @@ def main():
         if not u:
             continue
         rank = (bool(s.get("enabled")), len(str(s.get("bookSourceComment") or "")),
-                len(str(s.get("bookSourceGroup") or "").split(",")), s.get("lastUpdateTime") or 0)
+                len(str(s.get("bookSourceGroup") or "").split(",")),
+                _rank_update(s.get("lastUpdateTime")))
         if u not in best or rank > best[u][0]:
             best[u] = (rank, s)
     unique = [v[1] for v in best.values()]

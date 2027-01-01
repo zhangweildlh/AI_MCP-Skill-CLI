@@ -20,6 +20,22 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALL_STEPS = ("probe", "prefilter", "check", "diagnose", "fix", "writeback", "report")
+SECRET_FLAGS = ("--mcp-token",)  # 不得在 stdout 或 plan.json 中落明文
+REDACTED = "<redacted>"
+
+
+def redact_args(args):
+    """脱敏命令行参数中的凭据值，供日志与 plan.json 使用（不改动执行用参数）。"""
+    out, hide = [], False
+    for a in args or []:
+        if hide:
+            out.append(REDACTED)
+            hide = False
+            continue
+        out.append(a)
+        if a in SECRET_FLAGS:
+            hide = True
+    return out
 
 
 def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
@@ -157,16 +173,18 @@ def main():
                  "include_discover_failed": args.include_discover_failed})
     plan = build_plan(args.run_dir, steps, args.sources, args.from_web, opts)
     os.makedirs(args.run_dir, exist_ok=True)
+    safe_plan = [dict(x, args=redact_args(x["args"])) for x in plan]
     with open(os.path.join(args.run_dir, "plan.json"), "w", encoding="utf-8") as f:
         json.dump({"run_dir": os.path.abspath(args.run_dir), "steps": list(steps),
-                   "from_web": bool(args.from_web), "plan": plan}, f, ensure_ascii=False, indent=1)
+                   "from_web": bool(args.from_web), "plan": safe_plan}, f, ensure_ascii=False, indent=1)
     if args.dry_run:
-        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        print(json.dumps(safe_plan, ensure_ascii=False, indent=1))
         return 0
     for i, item in enumerate(plan, 1):
         script = os.path.join(HERE, item["script"])
         cmd = [sys.executable, script] + item["args"]
-        print("\n>>> [%d/%d] %s: %s" % (i, len(plan), item["step"], " ".join(cmd)), flush=True)
+        safe_cmd = [sys.executable, script] + redact_args(item["args"])
+        print("\n>>> [%d/%d] %s: %s" % (i, len(plan), item["step"], " ".join(safe_cmd)), flush=True)
         rc = subprocess.call(cmd, cwd=HERE)
         if rc != 0:
             print("PIPELINE_STOP step=%s exit=%d" % (item["step"], rc), flush=True)
