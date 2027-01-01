@@ -51,6 +51,10 @@ ENV_MAP = {
     "LEGADO_KEYWORD": "keyword",
 }
 
+# 脚本通道默认探测的本机桥接配置候选（显式 --mcp-config / LEGADO_MCP_CONFIG 优先；
+# 跨机不存在时静默跳过，由调用方向用户索要地址与 Bearer Token）
+BRIDGE_CONFIG_CANDIDATES = (r"D:\Tools\MCP_Bridge\dynamic-mcp.json",)
+
 
 def as_bool(value):
     """把配置中的布尔/数值/字符串按配置语义归一。
@@ -107,6 +111,11 @@ def load_config(args=None, config_path=None):
         cfg[k] = int(cfg[k])
     for k in ("delete_failed", "fix_dry_run", "search_probe", "verify_strict"):
         cfg[k] = as_bool(cfg[k])
+    if not cfg["mcp_config"]:
+        for cand in BRIDGE_CONFIG_CANDIDATES:
+            if os.path.isfile(cand):
+                cfg["mcp_config"] = cand
+                break
     if not cfg["mcp_token"] and cfg["mcp_config"] and os.path.isfile(cfg["mcp_config"]):
         try:
             with open(cfg["mcp_config"], encoding="utf-8") as f:

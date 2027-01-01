@@ -15,12 +15,13 @@
 
 ## 1. 执行前置
 
-1. 运行 `python scripts/doctor_probe.py`，确认 Web 与 MCP 两个服务均可达；不可达时按文末「常见外部故障处置」章节处理。
-2. 确认手机端阅读 App 的 Web 服务与 MCP 服务均已开启，App 处于前台。
-3. 确认 MCP 端点与 Token（`--mcp-url` / `--mcp-token`，或 `--mcp-config` 指向本机桥接配置文件，JSON 内 `mcpServers.legado` 会被自动读取）。
-4. 确认 Web 端点（`--web-url`）；未显式给出时按 MCP 主机加 `web_port` 推导。
-5. 运行 `python scripts/selftest.py`，输出 `SELFTEST: N/N PASS` 后方可进入批量执行。
-6. 用 Web `/getBookSources` 导出批检前全量快照（`baseline.json`），在回写与报告时以 `--baseline` 传入：它既是`check_source` 写入分组标记/响应耗时的恢复来源，也是终检对照基准。
+1. 优先核验 WorkBuddy 连接器 `dynamic-mcp` 的 `legado` 分组是否为 `connected`；为 `connected` 时优先经连接器通道完成真机 MCP 判定与复验，不再索要地址与 Token（Web 全量读写仍走脚本通道）。
+2. 连接器不可用或调用失败时，退化为本地 `doctor_*.py` 脚本通道；运行 `python scripts/doctor_probe.py` 确认 Web 与 MCP 两个服务均可达；不可达时按文末「常见外部故障处置」章节处理。
+3. 确认手机端阅读 App 的 Web 服务与 MCP 服务均已开启，App 处于前台。
+4. 脚本通道按「命令行 > 环境变量 > 本机桥接配置自动发现（`D:\Tools\MCP_Bridge\dynamic-mcp.json`，存在即消费）> 向用户索要」顺序取得 MCP 端点与 Bearer Token；`--mcp-config` / `LEGADO_MCP_CONFIG` 显式指定时优先于自动发现。通道切换与配置来源须如实留痕。
+5. 确认 Web 端点（`--web-url`）；未显式给出时按 MCP 主机加 `web_port` 推导。
+6. 运行 `python scripts/selftest.py`，输出 `SELFTEST: 76/76 PASS` 后方可进入批量执行。
+7. 用 Web `/getBookSources` 导出批检前全量快照（`baseline.json`），在回写与报告时以 `--baseline` 传入：它既是`check_source` 写入分组标记/响应耗时的恢复来源，也是终检对照基准。
 
 ## 2. 六步执行细则
 
@@ -209,6 +210,8 @@ python doctor_pipeline.py --run-dir run/x --from-web --dry-run     # 只打印�
 
 | 现象 | 归因 | 处置 |
 |---|---|---|
+| 连接器 `legado` 分组 `failed`，或调用报 `group must be equal to allowed values`（枚举冻结） | 连接器未接入/远端初始化失败，或动态工具层枚举未刷新（分组已连接但工具层不可达） | 优先重连刷新连接器枚举；否则按退化链走脚本通道，确认 `D:\Tools\MCP_Bridge\dynamic-mcp.json` 是否存在（存在即自动消费），并如实记录实际通道与退化原因 |
+| 脚本报「未配置 MCP 端点」 | 脚本通道未设置端点与 Token，且本机桥接配置不存在 | 向用户索要地址与 Bearer Token，不臆造、不猜测 |
 | 预检报 Web/MCP 均不可达（连接被拒绝） | App 服务未开启、App 被系统回收、设备不在同一局域网、地址或端口变更 | 打开 App 与两个服务，核对局域网 IP 与端口，重跑 `doctor_probe.py` |
 | 全量读取时连接被远端关闭 | 大集合下 App 端瞬时断连 | 客户端已内置三次退避重试；仍失败则分批读取或降低频率重试 |
 | `check_source` 报「未找到源:xxx」 | 该源不在 App 库中（主键带锚点或已删除） | 脚本自动剔除该源并重试本批；如需批量同步先经 Web 导入 |
