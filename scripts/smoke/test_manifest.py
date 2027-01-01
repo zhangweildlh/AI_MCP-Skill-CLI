@@ -257,6 +257,16 @@ TEST_ENTRIES = [
          note="AGENTS.md §7.2 主表「实测」列生成器 gen-registry-row.cjs 离线回归：--list 解析主表映射 / "
               "--skill 人类可读输出含聚合 md5 与文件数维度 / --json 输出 aggregate_md5 为 32 位 hex；"
               "纯只读复采 main blob，不调用 --rewrite、不写盘、不触碰真实部署态"),
+
+    # ---- dir/skill-forge ----
+    dict(scope="dir/skill-forge", name="sf-quick-gate", path="skill-forge/tests/test_quick_validate.py",
+         cmd=[PYTHON, "skill-forge/tests/test_quick_validate.py"], shell=False,
+         kind="smoke", risk="offline",
+         note="确定性快速门禁 14 项反向注入：真 YAML 子集解析与顶层键白名单、编码与行尾、命名与长度、描述五要素与模糊词；纯标准库离线"),
+    dict(scope="dir/skill-forge", name="sf-contract", path="skill-forge/tests/test_skill_forge.py",
+         cmd=[PYTHON, "skill-forge/tests/test_skill_forge.py"], shell=False,
+         kind="regression", risk="offline",
+         note="目录契约 14 项：方案 A 条件式双输出、7 类缺陷注入自检、恒真判据反评、双跑与确定性切分、覆盖写盘守卫、相对引用与 CR/BOM 审计；纯标准库离线"),
 ]
 
 
