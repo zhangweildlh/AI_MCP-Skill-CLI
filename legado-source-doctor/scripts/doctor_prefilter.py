@@ -1,21 +1,23 @@
 # -*- coding: utf-8 -*-
-"""阶段 1：输入归一化 + 结构/规则静态校验 + 连通性预筛，产出待真机校验集合。
+"""阶段 1：输入归一化 + 结构/规则静态校验 + 书源 URL 可达性门控，产出待真机校验集合。
 
 输入二选一：
   --in <书源.json>          本地书源集合文件
   --from-web                经 Web 服务实时批量获取手机端全部书源
 
 输出 prefilter.json：
-  DEAD_SITE        明确 404/410 → 失效，站点侧不可修
+  DEAD_SITE        书源 URL 不可达/访问失败（连接层失败、非 2xx、访问控制/挑战页）→ 失效书源，
+                   按口径直接判失效，不再验证、不再精修（url_gate=URL_UNREACHABLE_SKIPPED）
   STRUCT_INVALID   规则/JS/正则静态校验存在 error → 失效，可自动精修
-  NEED_CHECK       可进入真机五链路校验（含单次连通失败与访问控制/挑战页，均不离线判死）
+  NEED_CHECK       书源 URL 可达且无静态错误，进入真机五链路校验
   SKIPPED_PRIVATE  私网/回环/元数据地址，按合规红线不抓取
-另附每条源的 probe_bucket（compliance/alias/blocked/dead/transient/ok）、waf_suspected
-（命中挑战页标记）与 charset_hint（GBK 等编码提示），供诊断与报告分层归因。
-连通性按 host 去重探测，避免同域重复请求；单次探测失败与限流页不得直接判死站，
-须交由真机四链路裁决，命中访问控制后立即停手、不盲改选择器。
+另附每条源的 probe_bucket（compliance/alias/blocked/dead/transient/ok）、url_gate
+（URL_REACHABLE / URL_UNREACHABLE_SKIPPED / ALIAS_LABEL_SKIPPED / PRIVATE_SKIPPED）、
+waf_suspected（命中挑战页标记）与 charset_hint（GBK 等编码提示），供诊断与报告分层归因。
+连通性按 host 去重探测（同域只探一次），失败按 url_gate_retries 最多复核 3 轮（默认每轮超时
+url_gate_timeout=20s），仍失败即判 DEAD_SITE；命中访问控制/挑战页不重试、不绕过。
 
-用法：
+用例：
   python doctor_prefilter.py --in sources.json --out prefilter.json --lint-out lint.json
   python doctor_prefilter.py --from-web --out prefilter.json
 """
@@ -27,7 +29,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from doctor_common import (LegadoWeb, dump_json, ensure_services, load_config, load_json,  # noqa: E402
-                           note, probe_bucket, probe_url_ex)
+                           note, probe_bucket, probe_url_ex, url_access_status,
+                           url_gate_verdict)
 from doctor_lint import lint_source  # noqa: E402
 
 
@@ -41,23 +44,35 @@ def host_key(url):
     return u.split("/")[0]
 
 
+def probe_host(url, timeout=10, attempts=1):
+    """单 host 连通性探测（最多 attempts 轮复核），返回 (probe, 尝试次数)。
+
+    仅对「unreachable」重试；命中访问控制/挑战页（blocked）不重试、不绕过。
+    """
+    res = probe_url_ex(url, timeout)
+    n = 1
+    while n < max(1, attempts) and url_access_status(res) == "unreachable":
+        res = probe_url_ex(url, timeout)
+        n += 1
+    return res, n
+
+
 def classify(item, probe):
-    """把连通性探测结果折算成预筛分类（纯函数；单次失败不判死站）。"""
-    st = probe or {}
-    bucket = probe_bucket(st)
-    if bucket == "compliance":
-        return "SKIPPED_PRIVATE", "私网/回环/链路本地/云元数据地址，按合规红线不发起抓取"
-    if bucket == "alias":
-        return "NEED_CHECK", "别名/标签型 bookSourceUrl，非主机地址，交真机裁决"
-    if bucket == "blocked":
-        return "NEED_CHECK", "访问控制/挑战页（%s），单次探测不作死站判定，命中即停手" % (
-            st.get("waf_marker") or st.get("status", ""))
-    if bucket == "dead":
-        return "DEAD_SITE", st.get("status", "HTTP_404")
+    """把书源 URL 可达性探测结果折算成预筛分类（纯函数）。
+
+    口径：书源 URL（bookSourceUrl）不可达/访问失败（连接层失败、非 2xx、访问控制/
+    挑战页）一律直接判 DEAD_SITE（失效书源），不再验证、不再精修；别名标签与合规
+    排除地址例外。
+    """
+    gate = url_gate_verdict(probe)
+    if gate["gate"] == "PRIVATE_SKIPPED":
+        return "SKIPPED_PRIVATE", gate["reason"]
+    if gate["gate"] == "ALIAS_LABEL_SKIPPED":
+        return "NEED_CHECK", gate["reason"]
+    if gate["unreachable"]:
+        return "DEAD_SITE", gate["reason"]
     if item.get("lint_errors"):
         return "STRUCT_INVALID", "静态校验错误 %d 项" % len(item["lint_errors"])
-    if bucket == "transient":
-        return "NEED_CHECK", "单次连通失败（%s），证据不足，交真机四链路裁决" % st.get("status", "CONN_FAIL")
     return "NEED_CHECK", ""
 
 
@@ -78,6 +93,10 @@ def main():
     p.add_argument("--web-url", default=None)
     p.add_argument("--connect-workers", type=int, default=None)
     p.add_argument("--connect-timeout", type=int, default=None)
+    p.add_argument("--url-gate-timeout", type=int, default=None,
+                   help="书源 URL 可达性门控单次探测超时（秒，默认 20）")
+    p.add_argument("--url-gate-retries", type=int, default=None,
+                   help="书源 URL 可达性门控单 host 最多尝试轮数（默认 3，仍失败即判失效书源）")
     args = p.parse_args()
 
     cfg = load_config(args)
@@ -118,22 +137,26 @@ def main():
     if args.lint_out:
         dump_json({"total": len(lint_items), "items": lint_items}, args.lint_out)
 
-    # 连通性预筛：按 host 去重
+    # 书源 URL 可达性门控：按 host 去重，失败按 url_gate_retries 最多复核 3 轮
     hosts = {}
     for x in items:
         hosts.setdefault(host_key(x["url"]), x["url"])
-    host_res = {}
+    host_res, host_attempts = {}, {}
+    attempts = max(1, cfg["url_gate_retries"])
     with ThreadPoolExecutor(max_workers=max(1, cfg["connect_workers"])) as ex:
-        futs = {ex.submit(probe_url_ex, url, cfg["connect_timeout"]): h for h, url in hosts.items()}
+        futs = {ex.submit(probe_host, url, cfg["url_gate_timeout"], attempts): h
+                for h, url in hosts.items()}
         for i, f in enumerate(as_completed(futs), 1):
             h = futs[f]
             try:
-                host_res[h] = f.result()
+                res, n = f.result()
             except Exception as e:
-                host_res[h] = {"status": "CONN_FAIL_" + type(e).__name__, "code": None,
-                               "waf_marker": None, "charset_hint": ""}
+                res, n = {"status": "CONN_FAIL_" + type(e).__name__, "code": None,
+                          "waf_marker": None, "charset_hint": ""}, attempts
+            host_res[h] = res
+            host_attempts[h] = n
             if i % 200 == 0 or i == len(futs):
-                note("PROBE %d/%d (hosts=%d)" % (i, len(futs), len(hosts)))
+                note("PROBE %d/%d (hosts=%d attempts=%d)" % (i, len(futs), len(hosts), attempts))
 
     conn = {}
     for x in items:
@@ -141,6 +164,8 @@ def main():
         res = host_res.get(h, {})
         x["host"] = h
         x["probe_bucket"] = probe_bucket(res)
+        x["url_gate"] = url_gate_verdict(res)["gate"]
+        x["probe_attempts"] = host_attempts.get(h, 1)
         x["waf_suspected"] = bool(res.get("waf_marker"))
         x["waf_marker"] = res.get("waf_marker") or ""
         x["charset_hint"] = res.get("charset_hint") or ""
@@ -153,11 +178,15 @@ def main():
                "connectivity": conn,
                "host_probe_count": len(hosts),
                "class_dist": dict(Counter(x["class"] for x in items)),
+               "url_gate_dist": dict(Counter(x["url_gate"] for x in items)),
+               "probe_attempts_dist": dict(Counter(x["probe_attempts"] for x in items)),
                "waf_suspected": sum(1 for x in items if x["waf_suspected"]),
                "charset_hint_dist": dict(Counter(x["charset_hint"] for x in items if x["charset_hint"])),
                "items": items}, args.out)
-    note("PREFILTER_DONE %s waf=%d" % (dict(Counter(x["class"] for x in items)),
-                                        sum(1 for x in items if x["waf_suspected"])))
+    note("PREFILTER_DONE %s waf=%d gate=%s" % (
+        dict(Counter(x["class"] for x in items)),
+        sum(1 for x in items if x["waf_suspected"]),
+        dict(Counter(x["url_gate"] for x in items))))
 
 
 if __name__ == "__main__":

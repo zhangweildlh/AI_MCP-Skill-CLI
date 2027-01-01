@@ -56,7 +56,7 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
         return os.path.abspath(path) if path and not os.path.isabs(path) else path
 
     sources = _abs(sources)
-    for _k in ("config", "baseline", "browser_evidence"):
+    for _k in ("config", "baseline", "browser_evidence", "audit_dir", "golden"):
         if o.get(_k):
             o[_k] = _abs(o[_k])
     rd = os.path.abspath(run_dir)
@@ -76,6 +76,7 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
     mcp = pick([("mcp_url", "--mcp-url"), ("mcp_token", "--mcp-token")])
     web = pick([("web_url", "--web-url")])
     kw = pick([("keyword", "--keyword")])
+    be = pick([("backend", "--backend"), ("audit_dir", "--audit-dir")])
     plan = []
     for st in steps:
         if st == "probe":
@@ -86,16 +87,24 @@ def build_plan(run_dir, steps, sources="", from_web=False, opts=None):
             out = p("prefilter.json")
         elif st == "check":
             args = ["--in", p("prefilter.json"), "--lint-in", p("lint.json"),
-                    "--out", p("check_result.json")] + cfg + mcp + kw
+                    "--out", p("check_result.json")] + cfg + mcp + kw + be
+            if sources:
+                args += ["--sources", sources]
             if o.get("batch_size"):
                 args += ["--batch-size", str(o["batch_size"])]
+            if o.get("workers"):
+                args += ["--workers", str(o["workers"])]
             out = p("check_result.json")
         elif st == "diagnose":
-            args = ["--in", p("check_result.json"), "--out", p("diagnose.json")] + cfg + mcp + kw
+            args = ["--in", p("check_result.json"), "--out", p("diagnose.json")] + cfg + mcp + kw + be
             if o.get("diagnose_limit"):
                 args += ["--limit", str(o["diagnose_limit"])]
             if o.get("include_discover_failed") and sources and not from_web:
                 args += ["--include-discover-failed", "--sources", sources]
+            elif sources:
+                args += ["--sources", sources]
+            if o.get("golden"):
+                args += ["--golden", o["golden"]]
             out = p("diagnose.json")
         elif st == "fix":
             src_args = ["--from-web"] if from_web else ["--sources", sources]
@@ -156,6 +165,11 @@ def main():
     p.add_argument("--browser-evidence", default="",
                    help="浏览器取证产物 JSON（browser_evidence.json；透传 fix 与 report）")
     p.add_argument("--fix-dry-run", action="store_true")
+    p.add_argument("--backend", default="", choices=("", "auto", "local", "mcp"),
+                   help="check/diagnose 后端（透传 --backend；默认不传由脚本取 auto）")
+    p.add_argument("--audit-dir", default="", help="方案 A 审计产物目录（透传 check/diagnose）")
+    p.add_argument("--workers", type=int, default=None, help="本地逐源并发数（透传 check）")
+    p.add_argument("--golden", default="", help="一致率黄金样本 JSON（透传 diagnose）")
     p.add_argument("--delete-failed", action="store_true", help="写回阶段允许产出/执行删除失效源（仍受 --apply 门控）")
     p.add_argument("--apply", action="store_true", help="与 --delete-failed 同时给出才真正执行删除")
     p.add_argument("--dry-run", action="store_true", help="只打印执行计划，不实际运行")
@@ -167,7 +181,8 @@ def main():
         raise SystemExit("需指定 --sources <书源.json> 或 --from-web")
     opts = {k: getattr(args, k) for k in (
         "config", "keyword", "mcp_url", "mcp_token", "web_url", "batch_size", "max_rounds",
-        "diagnose_limit", "baseline", "only_rules", "browser_evidence") if getattr(args, k)}
+        "diagnose_limit", "baseline", "only_rules", "browser_evidence",
+        "backend", "audit_dir", "workers", "golden") if getattr(args, k)}
     opts.update({"fix_explore": args.fix_explore, "fix_dry_run": args.fix_dry_run,
                  "delete_failed": args.delete_failed, "apply": args.apply,
                  "include_discover_failed": args.include_discover_failed})

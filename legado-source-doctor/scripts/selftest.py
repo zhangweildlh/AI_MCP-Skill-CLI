@@ -17,14 +17,17 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (as_bool, baseline_diff, build_payload, channel_call_mode, copy_path,  # noqa: E402
+from doctor_common import (URL_UNREACHABLE_LABEL, as_bool, baseline_diff, build_payload,  # noqa: E402
+                           channel_call_mode, copy_path,
                            delete_payload, detect_access_control, detect_waf, eval_page_one,  # noqa: E402
                            host_of_url, load_config,
-                           is_alias_source_url, is_blocked_host, judge_source_status,
+                           is_alias_source_url, is_blocked_host, is_url_probe_failure,
+                           judge_source_status,
                            lenient_json_used, merge_url_option, page_one_url,
                            parse_explore_entries, probe_bucket, probe_services, probe_url,
                            probe_url_ex, rank_explore_entry, select_sse_response,
-                           set_path, sniff_charset, state_diff, strict_explore_json)
+                           set_path, sniff_charset, state_diff, strict_explore_json,
+                           url_access_status, url_gate_verdict)
 from doctor_lint import lint_source  # noqa: E402
 from doctor_check import build_rows, links_from_reason, parse_summary, replay_ckpt  # noqa: E402
 from doctor_diagnose import classify_error, diagnose, fault_domain, select_targets  # noqa: E402
@@ -376,19 +379,40 @@ def t_writeback_payload():
     assert payload[0]["bookSourceGroup"] == "我的分组" and payload[0]["ruleSearch"]["bookList"] == "x"
 
 
-@case("预筛分类：单次失败/访问控制不判死；仅明确 404/410 判 DEAD_SITE")
+@case("URL 门控：不可达/非 2xx/访问控制一律直接判失效书源，不再验证/精修")
 def t_prefilter_classify():
     assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_200", "code": 200,
                                                    "waf_marker": None})[0] == "NEED_CHECK"
     assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_404", "code": 404})[0] == "DEAD_SITE"
     assert prefilter_classify({"lint_errors": []}, {"status": "HTTP_410", "code": 410})[0] == "DEAD_SITE"
-    cls, reason = prefilter_classify({"lint_errors": []}, {"status": "CONN_FAIL_Timeout", "code": None})
-    assert cls == "NEED_CHECK" and "单次连通失败" in reason, (cls, reason)
-    cls, reason = prefilter_classify({"lint_errors": []}, {"status": "HTTP_403", "code": 403})
-    assert cls == "NEED_CHECK" and "停手" in reason, (cls, reason)
+    # 连接层失败、非 2xx、访问控制/挑战页：按口径直接判 DEAD_SITE（不再 NEED_CHECK 放行）
+    for probe in ({"status": "CONN_FAIL_Timeout", "code": None},
+                  {"status": "CONN_FAIL_TimeoutError", "code": None},
+                  {"status": "HTTP_403", "code": 403},
+                  {"status": "HTTP_502", "code": 502},
+                  {"status": "HTTP_200", "code": 200, "waf_marker": "Just a moment"}):
+        cls, reason = prefilter_classify({"lint_errors": []}, probe)
+        assert cls == "DEAD_SITE", (probe, cls, reason)
+        assert URL_UNREACHABLE_LABEL in reason and "不再验证/精修" in reason, reason
+    # 别名标签单独放行；合规排除地址不抓取；静态错误仅对可达源判 STRUCT_INVALID
+    assert prefilter_classify({"lint_errors": []}, {"status": "SKIPPED_ALIAS_LABEL",
+                                                    "code": None})[0] == "NEED_CHECK"
+    assert prefilter_classify({"lint_errors": ["E"]}, {"status": "HTTP_200", "code": 200})[0] == "STRUCT_INVALID"
     assert prefilter_classify({"lint_errors": []}, {"status": "SKIPPED_PRIVATE_ADDRESS",
                                                    "code": None})[0] == "SKIPPED_PRIVATE"
-    assert prefilter_classify({"lint_errors": ["E"]}, {"status": "HTTP_200", "code": 200})[0] == "STRUCT_INVALID"
+    # 纯函数：门控结论与可达性分层一致
+    assert url_access_status({"status": "HTTP_200", "code": 200}) == "reachable"
+    assert url_access_status({"status": "CONN_FAIL_TimeoutError", "code": None}) == "unreachable"
+    assert url_access_status({"status": "HTTP_403", "code": 403}) == "blocked"
+    assert url_access_status({"status": "SKIPPED_ALIAS_LABEL", "code": None}) == "alias"
+    assert url_access_status({"status": "SKIPPED_PRIVATE_ADDRESS", "code": None}) == "private"
+    assert is_url_probe_failure({"status": "SKIPPED_ALIAS_LABEL", "code": None}) is False
+    assert is_url_probe_failure({"status": "HTTP_500", "code": 500}) is True
+    v = url_gate_verdict({"status": "CONN_FAIL_Timeout", "code": None})
+    assert v["gate"] == "URL_UNREACHABLE_SKIPPED" and v["unreachable"] is True, v
+    assert url_gate_verdict({"status": "HTTP_200", "code": 200})["gate"] == "URL_REACHABLE"
+    assert url_gate_verdict({"status": "SKIPPED_ALIAS_LABEL", "code": None})["gate"] == "ALIAS_LABEL_SKIPPED"
+    assert url_gate_verdict({"status": "SKIPPED_PRIVATE_ADDRESS", "code": None})["gate"] == "PRIVATE_SKIPPED"
 
 
 @case("证据分层：单次探测证据桶与访问控制日志识别")
@@ -572,8 +596,10 @@ def t_pipeline_arg_whitelist():
         "probe": {"--config", "--mcp-url", "--mcp-token", "--web-url"},
         "prefilter": {"--in", "--from-web", "--out", "--lint-out", "--config", "--web-url"},
         "check": {"--in", "--lint-in", "--out", "--config", "--mcp-url", "--mcp-token",
-                  "--keyword", "--batch-size"},
-        "diagnose": {"--in", "--out", "--config", "--mcp-url", "--mcp-token", "--keyword", "--limit"},
+                  "--keyword", "--batch-size", "--backend", "--sources", "--audit-dir",
+                  "--workers"},
+        "diagnose": {"--in", "--out", "--config", "--mcp-url", "--mcp-token", "--keyword", "--limit",
+                     "--backend", "--sources", "--audit-dir", "--golden"},
         "fix": {"--in", "--from-web", "--sources", "--out", "--config", "--mcp-url", "--mcp-token",
                 "--web-url", "--keyword", "--max-rounds", "--fix-explore", "--only-rules", "--dry-run"},
         "writeback": {"--fix", "--check", "--out", "--config", "--web-url", "--baseline",
@@ -1176,6 +1202,259 @@ def t_channel_split_contract():
     assert "返回体截断/响应不稳定" in skill
     assert "channel_call_mode(kind, truncated=True)" in skill
     assert "不得把被截断的通道 A 结果当作完整判定输入" in skill
+
+
+@case("URL 门控：诊断目标跳过 DEAD_SITE（URL 不可达不验证不精修）")
+def t_select_targets_skips_dead_site():
+    items = [{"url": "u1", "status": "INVALID", "prefilter_class": "DEAD_SITE"},
+             {"url": "u2", "status": "INVALID", "prefilter_class": "NEED_CHECK"},
+             {"url": "u3", "status": "UNJUDGED"}, {"url": "u4", "status": "VALID"}]
+    assert select_targets(items) == [("u2", None)]
+
+
+@case("诊断：四链路走通且正文解析完成 → error_code=OK、故障域 none")
+def t_diagnose_ok_code():
+    txt = ("︾开始解析搜索页\n︾开始解析详情页\n︾开始解析目录页\n︾开始解析正文页\n正文页解析完成\n"
+           "◇书籍总数:3\n◇目录总数:12")
+    d = diagnose(txt)
+    assert d["debug_ok"] is True and d["error_code"] == "OK", d
+    assert d["fault_domain"] == "none" and d["retryable"] is False, d
+    assert fault_domain("OK") == ("none", False)
+
+
+@case("本地 HTTP：url 选项拆分、模板展开、编码解码、请求头合并")
+def t_local_http_helpers():
+    from doctor_local_http import split_url_option, expand_template, decode_body, merge_headers
+    base, opt = split_url_option('https://a.com/s?q={{key}},{"charset":"gbk","method":"POST"}')
+    assert base == "https://a.com/s?q={{key}}" and opt["charset"] == "gbk" and opt["method"] == "POST"
+    assert split_url_option("https://a.com/s")[1] == {}
+    assert split_url_option("@js:return 'x'") == ("@js:return 'x'", {})
+    assert expand_template("https://a.com/s?q={{key}}&p={{page}}", "测 试", 2) == \
+        "https://a.com/s?q=%E6%B5%8B%20%E8%AF%95&p=2"
+    text, cs = decode_body("中文".encode("gb18030"), "gbk")
+    assert text == "中文" and cs == "gb18030"
+    h = merge_headers({"Referer": "https://r.com"}, None, ua="UA", cookie="a=1")
+    assert h["Referer"] == "https://r.com" and h["User-Agent"] == "UA" and h["Cookie"] == "a=1"
+
+
+@case("本地规则引擎：CSS/JSONPath/组合/替换/索引/属性")
+def t_local_engine_rules():
+    from doctor_local_engine import RuleEngine, parse_html, css_select, node_text, jsonpath_values
+    html = ('<ul class="list"><li><a class="t" href="/b/1">书一</a></li>'
+            '<li><a class="t" href="/b/2">书二</a></li></ul>')
+    root = parse_html(html)
+    assert len(css_select(root, ".list li")) == 2
+    assert [node_text(n) for n in css_select(root, ".list > li a.t")] == ["书一", "书二"]
+    eng = RuleEngine()
+    ctx = {"html": html, "json": None, "url": "https://a.com", "key": "k", "page": 1}
+    assert eng.eval_str(".list li a.t@text[0]", ctx) == "书一"
+    assert eng.eval_str(".list li a.t@href", ctx).splitlines() == ["/b/1", "/b/2"]
+    assert eng.eval_str(".list li a.t@text##书##卷", ctx).splitlines() == ["卷一", "卷二"]
+    obj = {"data": {"list": [{"n": "A"}, {"n": "B"}]}}
+    assert jsonpath_values(obj, "$.data.list[*].n") == ["A", "B"]
+    ctxj = {"html": "", "json": obj, "root": None, "url": "https://a.com", "key": "k", "page": 1}
+    assert eng.eval_list("$.data.list[*].n", ctxj) == ["A", "B"]
+    assert eng.eval_str(".none || .list li a.t@text[0]", ctx) == "书一"
+
+
+@case("本地 JS 沙箱：java shim 与模板求值（无 Node 时优雅跳过）")
+def t_local_js_shim():
+    from doctor_local_js import JsRunner
+    r = JsRunner()
+    if not r.available:
+        return
+    out = r.run("java.put('k', 'v'); return java.md5Encode('abc') + '|' + java.get('k');", {})
+    assert out["ok"] and out["result"].startswith("900150983cd24fb0d6963f7d28e17f72|v"), out
+    bad = r.run("return java.ajax('https://x.com');", {})
+    assert bad["ok"] is False and "JAVA_NET_API_UNSUPPORTED" in bad["error"], bad
+    assert r.eval_template("https://a.com/{{page}}/{{key}}", {"page": 3, "key": "kw"}) == \
+        "https://a.com/3/kw"
+
+
+@case("能力门控：webview/登录/网络 java API/xpath/多级规则/无 Node 的 JS → 需手机端")
+def t_local_capability_levels():
+    from doctor_backend import (local_capability, CAP_LOCAL_OK, CAP_LOCAL_JS_OK,
+                                CAP_NEEDS_APP, CAP_NEEDS_WEBVIEW)
+    base = {"bookSourceUrl": "https://a.com", "searchUrl": "https://a.com/s?q={{key}}",
+            "ruleSearch": {"bookList": ".list li", "name": "a@text", "bookUrl": "a@href"},
+            "ruleBookInfo": {"name": "h1"}, "ruleToc": {"chapterList": ".ch a"},
+            "ruleContent": {"content": "#c"}}
+    assert local_capability(base, True)["cap"] == CAP_LOCAL_OK
+    assert local_capability(dict(base, searchUrl='https://a.com/s?q={{key}},{"webView":true}'),
+                            True)["cap"] == CAP_NEEDS_WEBVIEW
+    assert local_capability(dict(base, loginUrl="https://a.com/login"), True)["cap"] == CAP_NEEDS_APP
+    assert local_capability(dict(base, searchUrl="@js:return java.ajax('https://a.com');"),
+                            True)["cap"] == CAP_NEEDS_APP
+    assert local_capability(dict(base, ruleContent={"content": "@xpath://div"}),
+                            True)["cap"] == CAP_NEEDS_APP
+    assert local_capability(dict(base, ruleSearch={"bookList": [".a", ".b"]}),
+                            True)["cap"] == CAP_NEEDS_APP
+    js_src = dict(base, searchUrl="@js:return 'https://a.com/s?q=' + key;")
+    assert local_capability(js_src, True)["cap"] == CAP_LOCAL_JS_OK
+    assert local_capability(js_src, False)["cap"] == CAP_NEEDS_APP
+
+
+@case("本地四链路：离线假会话走通 search→detail→toc→content，失败定位阶段")
+def t_local_backend_flow():
+    import urllib.parse
+    from doctor_backend import LocalBackend
+    pages = {
+        "https://a.com/s?q=%E6%B5%8B%E8%AF%95":
+            '<ul class="list"><li><a class="t" href="/b/1">书一</a></li>'
+            '<li><a class="t" href="/b/2">书二</a></li></ul>',
+        "https://a.com/b/1": '<h1>书一</h1><a class="toc" href="/toc/1">目录</a>',
+        "https://a.com/toc/1": '<div class="ch"><a href="/c/1">第一章</a><a href="/c/2">第二章</a></div>',
+        "https://a.com/c/1": '<div id="content">正文内容</div>',
+    }
+
+    class FakeFetcher:
+        def fetch(self, url, **kw):
+            u = str(url).split(",")[0]
+            if u in pages:
+                return {"ok": True, "code": 200, "status": "HTTP_200", "text": pages[u],
+                        "final_url": u, "kind": "ok", "error": ""}
+            return {"ok": False, "code": 404, "status": "HTTP_404", "text": "", "final_url": u,
+                    "kind": "http_error", "error": "HTTP 404"}
+
+        def fetch_absolute(self, base, href):
+            return urllib.parse.urljoin(base or "", str(href or "").strip())
+
+    src = {"bookSourceUrl": "https://a.com", "searchUrl": "https://a.com/s?q={{key}}",
+           "ruleSearch": {"bookList": "class.list li", "name": "a.t@text", "bookUrl": "a.t@href"},
+           "ruleBookInfo": {"name": "h1@text", "tocUrl": "a.toc@href"},
+           "ruleToc": {"chapterList": ".ch a", "chapterName": "text", "chapterUrl": "href"},
+           "ruleContent": {"content": "#content@text"}}
+    lb = LocalBackend(fetcher=FakeFetcher())
+    ok = lb.check(src, keyword="测试")
+    assert ok["debug_ok"] is True and ok["links"]["search"] and ok["links"]["content"], ok
+    assert ok["book_count"] == 2 and ok["chapter_count"] == 2, ok
+    bad = lb.check(dict(src, searchUrl="https://a.com/nope?q={{key}}"), keyword="测试")
+    assert bad["debug_ok"] is False and bad["links"]["search"] is False, bad
+    assert bad["stage"] == "search", bad
+    d = lb.debug(src, keyword="测试")
+    assert d["debug_ok"] is True and d["error_code"] == "OK" and d["fault_domain"] == "none", d
+
+
+@case("路由与审计：auto 本地优先/能力不足回退、缺口台账、一致率安全阀")
+def t_backend_router_and_consistency():
+    from doctor_backend import BackendRouter, consistency_report, apply_consistency
+    rt = BackendRouter(mode="auto", local=object(), mcp=object(), js_available=True)
+    r1 = rt.route({"bookSourceUrl": "u1", "searchUrl": "https://a.com/s?q={{key}}",
+                   "ruleSearch": {"bookList": ".a"}, "ruleToc": {"chapterList": ".b"},
+                   "ruleContent": {"content": ".c"}})
+    r2 = rt.route({"bookSourceUrl": "u2", "loginUrl": "https://a.com/login",
+                   "searchUrl": "https://a.com/s?q={{key}}"})
+    assert r1["chosen"] == "local" and r2["chosen"] == "mcp", (r1, r2)
+    au = rt.audit()
+    assert au["fallback_plan"]["fallback_count"] == 1 and au["local_gaps"]["gap_count"] == 1, au
+    assert au["local_capabilities"]["dist"].get("LOCAL_OK") == 1
+    rep = consistency_report([
+        {"url": "u1",
+         "local": {"links": {"search": True, "detail": True, "toc": True, "content": True}},
+         "mcp": {"links": {"search": True, "detail": True, "toc": True, "content": False}}}])
+    assert rep["rate"] == 0.0 and rep["safe_mode"] is True, rep
+    apply_consistency(rt, rep)
+    assert rt.safe_mode is True and rt.route({"bookSourceUrl": "u3"})["chosen"] == "mcp"
+    rt2 = BackendRouter(mode="mcp", local=object(), mcp=object(), js_available=True)
+    assert rt2.route({"bookSourceUrl": "u4"})["chosen"] == "mcp"
+
+
+@case("编排：--backend/--audit-dir/--golden 透传到 check/diagnose，不广播到其它步骤")
+def t_pipeline_backend_passthrough():
+    plan = build_plan("run_bk", ["prefilter", "check", "diagnose", "fix"],
+                      sources="s.json", from_web=False,
+                      opts={"backend": "local", "audit_dir": "out/audit", "golden": "g.json",
+                            "workers": 4})
+    by = {x["step"]: x["args"] for x in plan}
+    assert "--backend" in by["check"] and by["check"][by["check"].index("--backend") + 1] == "local"
+    assert "--audit-dir" in by["check"] and "--audit-dir" in by["diagnose"]
+    assert "--golden" in by["diagnose"] and "--golden" not in by["check"]
+    assert "--sources" in by["check"] and "--sources" in by["diagnose"]
+    assert "--workers" in by["check"]
+    for st in ("prefilter", "fix"):
+        assert "--backend" not in by[st] and "--golden" not in by[st], (st, by[st])
+    assert os.path.isabs(by["check"][by["check"].index("--audit-dir") + 1])
+
+
+@case("校验合批：本地逐源结论优先合入 build_rows，未支持源保持未判定")
+def t_check_local_rows():
+    items = [{"url": "u1", "class": "NEED_CHECK"}, {"url": "u2", "class": "NEED_CHECK"},
+             {"url": "u3", "class": "NEED_CHECK"}]
+    local = {"u1": {"links": {"search": True, "detail": True, "toc": True, "content": True,
+                              "rules": True, "discover_failed": False, "site": True}, "reason": ""},
+             "u3": {"links": None, "reason": "NEEDS_APP: 需登录"}}
+    rows = build_rows(items, {}, [], [], {}, local_rows=local)
+    by = {r["url"]: r for r in rows}
+    assert by["u1"]["status"] == "VALID" and by["u1"].get("backend") == "local", by["u1"]
+    assert by["u3"]["status"] == "UNJUDGED", by["u3"]
+    assert by["u2"]["status"] == "UNJUDGED", by["u2"]
+
+
+@case("附属脚本：命中提取（含失败等价词）/本地导出/失败归因/能力画像")
+def t_ops_scripts():
+    from ops_extract_hits import extract
+    from ops_export_local import build_export
+    from ops_analyze_fix_fail import analyze
+    from ops_capability_profile import profile
+    hits, idx = extract([
+        {"bookSourceUrl": "u1", "bookSourceName": "A", "bookSourceGroup": "搜索失效"},
+        {"bookSourceUrl": "u2", "bookSourceName": "B", "bookSourceComment": "发现目录失败"},
+        {"bookSourceUrl": "u3", "bookSourceName": "C", "bookSourceGroup": "正常分组"}])
+    assert [h["bookSourceUrl"] for h in hits] == ["u1", "u2"], hits
+    assert "发现目录失败" in idx[1]["matched"], idx[1]
+    base = [{"bookSourceUrl": "u1", "bookSourceName": "A", "bookSourceType": 0,
+             "searchUrl": "old", "ruleSearch": {"bookList": "x"}},
+            {"bookSourceUrl": "u2", "bookSourceName": "B", "bookSourceType": 0, "searchUrl": "old2"}]
+    res = build_export(base, {"u1": {"rule": "S1", "patches": {"searchUrl": "new"},
+                                     "verify": {"book_count": 2, "chapter_count": 5}}},
+                       hit_urls={"u1"})
+    assert res["fixed_list"][0]["searchUrl"] == "new" and res["full_list"][0]["searchUrl"] == "new"
+    assert len(res["hit_list"]) == 1 and res["hit_list"][0]["searchUrl"] == "new"
+    assert res["manifest"][0]["patches"][0]["old"] == "old"
+    rep = analyze([
+        {"url": "u1", "diagnosis": {"stage": "search", "error_code": "EMPTY_RESULT"}},
+        {"url": "u2", "diagnosis": {"stage": "content", "error_code": "OK", "debug_ok": True}}],
+        {"fixed": {}, "failed": [{"url": "u1", "reason": "VERIFY_FAILED"},
+                                 {"url": "u2", "reason": "NO_PATCH:EMPTY_RESULT"}],
+         "attempts": [{"url": "u1", "rule": "S1", "error_code": "CHANNEL_BUSY"}]})
+    assert rep["channel_busy"]["all_attempts_busy_sources"] == 1, rep
+    assert rep["debug_ok_false_negative"]["failed_with_debug_ok"] == 1, rep
+    prof = profile(base + [{"bookSourceUrl": "u3", "searchUrl": "@js:return java.ajax('x');"}], True)
+    assert prof["total"] == 3 and prof["dist"].get("LOCAL_OK") == 2 and prof["dist"].get("NEEDS_APP") == 1, prof
+
+
+@case("本地引擎回归：@attr 纯属性取值、索引先于属性、标量列表项与相对 searchUrl 补全")
+def t_local_engine_attr_and_relative():
+    import urllib.parse
+    from doctor_local_engine import RuleEngine, parse_html, css_select
+    from doctor_backend import LocalBackend
+    html = '<div class="chs"><a href="/c/1">第一章</a><a href="/c/2">第二章</a></div>'
+    eng = RuleEngine()
+    node = css_select(parse_html(html), ".chs a")[0]
+    ctx = {"html": "", "json": None, "root": node, "url": "https://a.com/toc",
+           "key": "k", "page": 1}
+    assert eng.eval_str("@href", ctx) == "/c/1", eng.eval_str("@href", ctx)
+    assert eng.eval_str("@text", ctx) == "第一章"
+    ctx2 = {"html": html, "json": None, "url": "https://a.com", "key": "k", "page": 1}
+    assert eng.eval_str(".chs a@href[1]", ctx2) == "/c/2"
+    assert eng.eval_str(".chs a@href", ctx2).splitlines() == ["/c/1", "/c/2"]
+
+    class FakeFetcher:
+        def fetch(self, url, **kw):
+            return {"ok": True, "code": 200, "status": "HTTP_200",
+                    "text": '{"data":{"list":["条目一","条目二"]}}', "final_url": url,
+                    "kind": "ok", "error": ""}
+
+        def fetch_absolute(self, base, href):
+            return urllib.parse.urljoin(base or "", str(href or "").strip())
+
+    src = {"bookSourceUrl": "https://a.com", "searchUrl": "/s?q={{key}}",
+           "ruleSearch": {"bookList": "$.data.list[*]", "name": "$", "bookUrl": "url"},
+           "ruleBookInfo": {"name": "h1"}, "ruleToc": {"chapterList": ".ch a"},
+           "ruleContent": {"content": "#c"}}
+    r = LocalBackend(fetcher=FakeFetcher()).check(src, keyword="k")
+    assert r["book_count"] == 2 and r["links"]["search"] is True, r
+    assert r["debug_ok"] is False and r["stage"] in ("search", "detail"), r
 
 
 def main():

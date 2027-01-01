@@ -4,7 +4,8 @@
 对 check_result.json 中判定为 INVALID 的源逐个调用 debug_source，
 解析四链路逐步日志，输出：
 - stage        失败阶段（search/detail/toc/content/unknown）
-- error_code   JS_ECMASCRIPT / CSS_SELECTOR / JSONPATH / NETWORK / TIMEOUT / OTHER_EXCEPTION /
+- error_code   OK（四链路走通且正文页解析完成） /
+               JS_ECMASCRIPT / CSS_SELECTOR / JSONPATH / NETWORK / TIMEOUT / OTHER_EXCEPTION /
                EMPTY_RESULT / SOURCE_NOT_FOUND / CHANNEL_BUSY / SITE_BLOCK / MCP_EXCEPTION
 - subtype      JS 亚型（NULL_ACCESS / JSON_SYNTAX / REGEX_DIV_TYPO / GENERIC）或 EMPTY_SEARCH 等
 - retryable    是否属瞬时类（NETWORK/TIMEOUT/CHANNEL_BUSY/MCP_EXCEPTION，且未命中阻断）
@@ -40,14 +41,16 @@ ERR_RE = re.compile(
     r"(org\.htmlunit[^\n]*|java\.[^\n]*Exception[^\n]*|Error:\s*[^\n]+|[^\n]*Exception:[^\n]*)")
 LINE_NO_RE = re.compile(r"→\s*(\d+)\s*[│|]")
 RETRYABLE_CODES = ("NETWORK", "TIMEOUT", "CHANNEL_BUSY", "MCP_EXCEPTION")
-FAULT_DOMAINS = ("network", "site", "auth", "limit", "engine", "rule", "channel", "unknown")
+FAULT_DOMAINS = ("none", "network", "site", "auth", "limit", "engine", "rule", "channel", "unknown")
 
 
 def fault_domain(code, subtype="", detail="", text=""):
     """故障域分层归因 + 是否命中阻断（命中访问控制立即停手，不盲改选择器）。
 
-    故障域：network / site / auth / limit / engine / rule / channel / unknown。
+    故障域：none / network / site / auth / limit / engine / rule / channel / unknown。
     """
+    if code == "OK":
+        return "none", False
     ac = detect_access_control(str(detail or "") + "\n" + str(text or ""))
     if code == "SITE_BLOCK" or ac:
         return (ac[0] if ac else "site"), True
@@ -166,6 +169,10 @@ def diagnose(text):
     cc = re.search(r"◇目录总数:(\d+)", text)
     ok = (last_stage == "content" and not err and "正文页解析完成" in text)
     explore_ok = ("︾开始解析发现页" in text) and ("发现页解析完成" in text) and not err
+    if ok:
+        # 四链路已走通（搜索→详情→目录→正文且「正文页解析完成」）：诊断结论为通过，
+        # 不得因 err=="" 被误标 EMPTY_RESULT（否则会被误送精修并计入未修复）。
+        code, subtype = "OK", ""
     m_no = LINE_NO_RE.search(src_line)
     domain, blocked = fault_domain(code, subtype, err, text)
     return {"stage": last_stage, "error_code": code, "subtype": subtype,
@@ -187,6 +194,9 @@ def select_targets(items, sources_map=None, include_discover_failed=False):
     for x in items:
         st = x.get("status")
         if st == "INVALID":
+            # 口径：书源 URL 不可达/访问失败（DEAD_SITE）直接判失效书源，不进入诊断/精修
+            if x.get("prefilter_class") == "DEAD_SITE":
+                continue
             out.append((x["url"], None))
             continue
         if include_discover_failed and st == "VALID":
@@ -198,6 +208,57 @@ def select_targets(items, sources_map=None, include_discover_failed=False):
     return out
 
 
+def _stage_links(stage, debug_ok):
+    """把调试阶段/是否通过折算为 4 链路布尔（一致率审计用近似口径）。"""
+    order = ("search", "detail", "toc", "content")
+    if debug_ok:
+        return {k: True for k in order}
+    idx = order.index(stage) if stage in order else 0
+    return {k: (i < idx) for i, k in enumerate(order)}
+
+
+def golden_sources(path):
+    """载入一致率黄金样本：支持 [书源...] / {items:[...]} / [{url, source}]。"""
+    raw = load_json(path)
+    seq = raw.get("items") if isinstance(raw, dict) else raw
+    out = []
+    for it in seq or []:
+        if not isinstance(it, dict):
+            continue
+        src = it.get("source") if isinstance(it.get("source"), dict) else (
+            it if it.get("bookSourceUrl") and (it.get("searchUrl") or it.get("ruleSearch")) else None)
+        if src:
+            out.append(src)
+    return out
+
+
+def consistency_from_golden(router, golden_path, cfg):
+    """黄金样本对照：local check vs mcp debug_source 的四链路一致率。"""
+    from doctor_backend import consistency_report
+    items = []
+    for src in golden_sources(golden_path):
+        u = str(src.get("bookSourceUrl") or "")
+        try:
+            loc = router.local.check(src, keyword=cfg["keyword"])
+        except Exception as e:
+            loc = {"supported": False, "detail": "%s: %s" % (type(e).__name__, str(e)[:120])}
+        mc = None
+        if router.mcp is not None:
+            try:
+                r = router.mcp.call("debug_source", {"url": u, "key": cfg["keyword"],
+                                                     "timeoutSec": cfg["debug_timeout"]},
+                                    retries=1, timeout=cfg["debug_timeout"] + 10)
+                d = diagnose(r.get("text", ""))
+                if d.get("error_code") not in ("SOURCE_NOT_FOUND", "CHANNEL_BUSY", "MCP_EXCEPTION"):
+                    mc = {"links": _stage_links(d.get("stage"), bool(d.get("debug_ok") or
+                                                                    d.get("error_code") == "OK"))}
+            except Exception:
+                mc = None
+        if loc.get("supported") and mc is not None:
+            items.append({"url": u, "local": {"links": loc.get("links")}, "mcp": mc})
+    return consistency_report(items)
+
+
 def main():
     p = argparse.ArgumentParser(description="逐源真机诊断")
     p.add_argument("--in", dest="inp", required=True)
@@ -207,23 +268,33 @@ def main():
     p.add_argument("--mcp-token", default=None)
     p.add_argument("--debug-timeout", type=int, default=None)
     p.add_argument("--keyword", default=None)
-    p.add_argument("--sources", default="", help="书源集合 JSON（--include-discover-failed 需要）")
+    p.add_argument("--sources", default="", help="书源集合 JSON（--include-discover-failed / 本地诊断需要）")
     p.add_argument("--include-discover-failed", action="store_true",
                    help="显式附加「仅发现失效但四链路正常」的有效源，按发现阶段实测（默认关闭）")
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--retries", type=int, default=None,
+                   help="MCP 单次调用重试次数（默认由 --max-rounds 派生；0=不重试）")
+    p.add_argument("--max-rounds", type=int, default=3,
+                   help="单源最多尝试轮数（默认 3；失败达上限即判该源失败并跳过）")
+    p.add_argument("--backend", choices=("auto", "local", "mcp"), default="auto",
+                   help="诊断后端：local 本地复刻 / mcp 手机端 / auto 能力门控（默认）")
+    p.add_argument("--audit-dir", default="", help="方案 A 审计产物目录（默认与 --out 同目录）")
+    p.add_argument("--golden", default="", help="一致率黄金样本 JSON（触发安全阀则后续降级 MCP）")
     args = p.parse_args()
+    retries = args.retries if args.retries is not None else max(0, args.max_rounds - 1)
 
     cfg = load_config(args)
     data = load_json(args.inp)
     items = data["items"] if isinstance(data, dict) and "items" in data else data
     src_map = {}
-    if args.include_discover_failed:
-        if not args.sources:
-            raise SystemExit("--include-discover-failed 需同时提供 --sources")
+    if args.sources and os.path.isfile(args.sources):
         raw = load_json(args.sources)
         raw = raw.get("data") if isinstance(raw, dict) else raw
-        src_map = {str(s.get("bookSourceUrl")): s for s in raw if isinstance(s, dict)}
+        src_map = {str(s.get("bookSourceUrl") or "").strip(): s
+                   for s in (raw or []) if isinstance(s, dict)}
+    elif args.include_discover_failed:
+        raise SystemExit("--include-discover-failed 需同时提供 --sources")
     targets = select_targets(items, src_map, args.include_discover_failed)
     if args.limit:
         targets = targets[:args.limit]
@@ -233,16 +304,53 @@ def main():
     todo = [(u, k) for u, k in targets if u not in done]
     note("DIAG_TARGETS %d (todo %d)" % (len(targets), len(todo)))
 
-    m = LegadoMCP(cfg)
+    # 方案 A′：后端路由（auto 本地优先，能力不足回退 MCP；一致率安全阀可降级 MCP）
+    router, m = None, None
+    if args.backend != "mcp":
+        from doctor_backend import BackendRouter, apply_consistency
+        mcp_client = None
+        try:
+            mcp_client = LegadoMCP(cfg) if cfg.get("mcp_url") else None
+        except Exception:
+            mcp_client = None
+        router = BackendRouter(mode=args.backend, cfg=cfg, mcp=mcp_client)
+        m = mcp_client
+        if args.golden and os.path.isfile(args.golden):
+            rep = consistency_from_golden(router, args.golden, cfg)
+            apply_consistency(router, rep)
+            router.write_audit(args.audit_dir or os.path.dirname(os.path.abspath(args.out)))
+            note("CONSISTENCY %s safe_mode=%s" % (rep.get("verdict"), rep.get("safe_mode")))
+    else:
+        m = LegadoMCP(cfg)
+
     rows = list(done.values())
     t0 = time.time()
     for i, (u, key_override) in enumerate(todo, 1):
         try:
-            r = m.call("debug_source", {"url": u, "key": key_override or cfg["keyword"],
-                                        "timeoutSec": cfg["debug_timeout"]}, retries=1, backoff=1.0)
-            d = diagnose(r.get("text", ""))
-            d["probe_key_kind"] = "explore" if key_override else "search"
-            d["mcp_error"] = bool(r.get("isError"))
+            src = src_map.get(u)
+            chosen = "mcp"
+            if router is not None:
+                if src is None:
+                    chosen = "mcp" if m is not None else "unavailable"
+                else:
+                    rec = router.route(src)
+                    chosen = rec["chosen"]
+            if chosen == "local":
+                d = router.local.debug(src, keyword=key_override or cfg["keyword"])
+                d["probe_key_kind"] = "explore" if key_override else "search"
+                d["mcp_error"] = False
+            elif chosen == "unavailable" or m is None:
+                d = {"stage": "unknown", "error_code": "NO_CHANNEL", "subtype": "",
+                     "error_detail": "本地能力不足且未提供 MCP 通道",
+                     "retryable": False, "fault_domain": "channel", "blocked": False,
+                     "debug_ok": False, "explore_ok": False}
+            else:
+                r = m.call("debug_source", {"url": u, "key": key_override or cfg["keyword"],
+                                            "timeoutSec": cfg["debug_timeout"]},
+                           retries=retries, backoff=1.0, timeout=cfg["debug_timeout"] + 10)
+                d = diagnose(r.get("text", ""))
+                d["probe_key_kind"] = "explore" if key_override else "search"
+                d["mcp_error"] = bool(r.get("isError"))
         except Exception as e:
             d = {"stage": "unknown", "error_code": "MCP_EXCEPTION", "subtype": "",
                  "error_detail": "%s: %s" % (type(e).__name__, str(e)[:120]),
@@ -256,6 +364,8 @@ def main():
                        "retryable_count": sum(1 for r in rows if r["diagnosis"].get("retryable"))},
                       args.out)
             note("DIAG %d/%d elapsed=%.0fs" % (i, len(todo), time.time() - t0))
+    if router is not None:
+        router.write_audit(args.audit_dir or os.path.dirname(os.path.abspath(args.out)))
     dump_json({"total": len(rows), "items": rows,
                "stage_dist": dict(Counter(r["diagnosis"]["stage"] for r in rows)),
                "code_dist": dict(Counter(r["diagnosis"]["error_code"] for r in rows)),
