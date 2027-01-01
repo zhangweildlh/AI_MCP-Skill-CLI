@@ -29,8 +29,11 @@ from common import (classify_detect_log, classify_explore, container_admission_v
                     UNFIXABLE_CAUSES)
 from align_file_from_web import align_from_remote
 from apply_to_file import apply_changes, integrity, reorder_entry_ex, sanitize_rule
-from browser_probe import (_parse_selected_page_id, build_targets, consume,
-                           detect_capabilities)
+from browser_probe import (BLOCKED_ROOT_CAUSES, DRIVE_UNAVAILABLE_FLAG,
+                           _parse_selected_page_id, _slug_of, build_targets,
+                           consume, content_is_blocked, detect_capabilities,
+                           is_blocked_row, probe_js)
+from merge_browser_candidates import merge_rows
 from container_rules import (classify_container_fields, classify_http,
                              diagnose_container, stability_verdict)
 from explore_lint import (browser_api_issues, java_api_issues, lint_js_block, lint_rule_value, lint_source,
@@ -661,13 +664,19 @@ def test_probe_classify_body():
 
 
 def test_probe_derive_json_candidates():
-    payload = '{"code":0,"data":{"list":[{"title":"A","url":"/b/1","author":"x","category":"k"}]}}'
+    payload = ('{"code":0,"data":{"list":['
+               '{"title":"A","url":"/b/1","author":"x","category":"k"},'
+               '{"title":"B","url":"/b/2","author":"y","category":"k"},'
+               '{"title":"C","url":"/b/3","author":"z","category":"k"}]}}')
     cands = derive_json_candidates(payload)
     assert cands, cands
     c0 = cands[0]
     assert c0["bookList"] == "@json:$.data.list[*]"
-    assert c0["name"].endswith(".title") and c0["bookUrl"].endswith(".url")
-    assert c0.get("author", "").endswith(".author") and c0.get("kind", "").endswith(".category")
+    # 字段规则相对 bookList 单元素，且须能过 rule_sim 预验（不得恒被 no_url 剔除）
+    assert c0["name"] == "@json:$.title" and c0["bookUrl"] == "@json:$.url"
+    assert c0.get("author") == "@json:$.author" and c0.get("kind") == "@json:$.category"
+    pres = sim_preflight("", [c0], js=json.loads(payload))
+    assert pres[0][1].get("keep") is True, pres
     # 顶层数组 + JSONP
     top = derive_json_candidates('cb([{"bookName":"A","bookUrl":"/b/1"}])')
     assert top and top[0]["bookList"] == "@json:$[*]"
@@ -1151,6 +1160,269 @@ def test_browser_probe_consume(tmpdir=None):
     assert os.path.isfile(os.path.join(d, "candidates_from_browser.json"))
 
 
+# ---------- 补强：合规门 / 产物键 / 生命周期 / 控量 / 编排闭环 ----------
+def test_browser_probe_compliance_and_key():
+    # 合规门：WAF / 鉴权 / 付费墙 / 错误页一律停手，不送浏览器探测
+    assert is_blocked_row({"url": "https://w.com", "bucket": "FAIL", "reason": "请完成验证码后继续"})
+    assert is_blocked_row({"url": "https://a.com", "bucket": "FAIL", "root_cause": "LOGIN_REQUIRED"})
+    assert is_blocked_row({"url": "https://p.com", "bucket": "FAIL", "reason": "VIP专享"})
+    assert not is_blocked_row({"url": "https://n.com", "bucket": "FAIL", "reason": "EMPTY_LIST"})
+    assert content_is_blocked("Verify Yourself") and content_is_blocked("请先登录", 0)
+    assert not content_is_blocked('<ul class="books"><li><a href="/b/1">书</a></li></ul>')
+    # 产物键：同名书源不同主键不碰撞
+    s1 = _slug_of("书" * 24 + "甲", "https://a.com/1")
+    s2 = _slug_of("书" * 24 + "乙", "https://a.com/2")
+    assert s1 != s2 and _slug_of("书" * 24 + "甲", "https://a.com/1") == s1
+    sources = [
+        {"bookSourceName": "甲", "bookSourceUrl": "https://a.com",
+         "exploreUrl": "分类::https://a.com/sort/1"},
+        {"bookSourceName": "乙", "bookSourceUrl": "https://waf.com",
+         "exploreUrl": "分类::https://waf.com/sort/1"},
+        {"bookSourceName": "丙", "bookSourceUrl": "https://login.com",
+         "exploreUrl": "分类::https://login.com/sort/1"},
+    ]
+    rows = [{"url": "https://a.com", "bucket": "FAIL"},
+            {"url": "https://waf.com", "bucket": "FAIL", "reason": "Just a moment"},
+            {"url": "https://login.com", "bucket": "FAIL", "reason": "登录后查看"}]
+    ts = build_targets(sources, rows)
+    assert [t["url"] for t in ts] == ["https://a.com"], ts
+
+
+def test_browser_probe_consume_lifecycle_and_limits():
+    import json as _json
+    import tempfile
+    d = tempfile.mkdtemp()
+    html = ('<ul class="books"><li><a href="/book/1">甲</a></li>'
+            '<li><a href="/book/2">乙</a></li><li><a href="/book/3">丙</a></li></ul>')
+    ok = {"name": "正常", "url": "https://ok.com", "kind_url": "https://ok.com/list",
+          "render_kind": "ssr_or_static",
+          "probe": {"html": html, "linkCount": 4, "raw": {"status": 200, "sample": ""}}}
+    blocked = {"name": "拦截", "url": "https://waf.com", "render_kind": "blocked_or_empty",
+               "compliance_blocked": True,
+               "probe": {"html": html, "linkCount": 4, "raw": {"status": 403,
+                                                               "sample": "Verify Yourself"}}}
+    with open(os.path.join(d, "ok.json"), "w", encoding="utf-8") as f:
+        f.write(_json.dumps(ok, ensure_ascii=False))
+    with open(os.path.join(d, "waf.json"), "w", encoding="utf-8") as f:
+        f.write(_json.dumps(blocked, ensure_ascii=False))
+    old = os.environ.get("CHROME_DEVTOOLS_SKILL_DIR")
+    os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = os.path.join(os.sep, "no", "such", "dir")
+    try:
+        rows = consume(d)  # 无浏览器环境仍可纯本地消费
+    finally:
+        if old is None:
+            os.environ.pop("CHROME_DEVTOOLS_SKILL_DIR", None)
+        else:
+            os.environ["CHROME_DEVTOOLS_SKILL_DIR"] = old
+    by_url = {r["url"]: r for r in rows}
+    assert by_url["https://ok.com"]["candidates"], by_url["https://ok.com"]
+    assert len(by_url["https://ok.com"]["candidates"]) <= 3
+    assert by_url["https://waf.com"]["candidates"] == []
+    assert by_url["https://waf.com"]["compliance_blocked"] is True
+
+
+def test_merge_browser_candidates_closure():
+    rows = [{"url": "https://a.com", "candidates": [{"bookList": "a.auto"}]},
+            {"url": "https://waf.com", "candidates": [{"bookList": "w.auto"}]}]
+    browser = [
+        {"url": "https://a.com", "render_kind": "csr", "preflight_keep": 2,
+         "candidates": [{"bookList": "a.auto"}, {"bookList": "a.browser1"},
+                        {"bookList": "a.browser2"}]},
+        {"url": "https://waf.com", "render_kind": "blocked_or_empty",
+         "compliance_blocked": True, "candidates": [{"bookList": "w.browser"}]},
+    ]
+    merged, stats = merge_rows(rows, browser)
+    assert stats == {"sources": 2, "matched": 1, "added": 2}, stats
+    a, w = merged[0], merged[1]
+    assert a["candidates"] == [{"bookList": "a.auto"}]
+    assert [c["bookList"] for c in a["extra_candidates"]] == ["a.browser1", "a.browser2"]
+    assert a["browser_evidence"]["source"] == "browser" and a["browser_evidence"]["added"] == 2
+    assert "extra_candidates" not in w and "browser_evidence" not in w
+    # 与 refine.dedupe_candidates 契约对齐
+    from refine import dedupe_candidates
+    assert len(dedupe_candidates(a)) == 3
+
+
+def test_merge_browser_candidates_cli():
+    import json as _json
+    import subprocess
+    import sys
+    import tempfile
+    d = tempfile.mkdtemp()
+    inp = os.path.join(d, "candidates.json")
+    b = os.path.join(d, "candidates_from_browser.json")
+    out = os.path.join(d, "candidates_merged.json")
+    rows = [{"url": "https://a.com", "candidates": [{"bookList": "a.auto"}]}]
+    with open(inp, "w", encoding="utf-8") as f:
+        f.write(_json.dumps(rows, ensure_ascii=False))
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "merge_browser_candidates.py")
+    # 证据缺失：原样透传、退出码 0
+    r = subprocess.run([sys.executable, script, "--in", inp, "--browser", b, "--out", out],
+                       capture_output=True, text=True)
+    assert r.returncode == 0 and _json.load(open(out, encoding="utf-8")) == rows, r.stderr
+    # 证据存在：并入 extra_candidates
+    with open(b, "w", encoding="utf-8") as f:
+        f.write(_json.dumps([{"url": "https://a.com", "render_kind": "csr",
+                              "preflight_keep": 1,
+                              "candidates": [{"bookList": "a.browser"}]}], ensure_ascii=False))
+    r2 = subprocess.run([sys.executable, script, "--in", inp, "--browser", b, "--out", out],
+                        capture_output=True, text=True)
+    assert r2.returncode == 0, r2.stderr
+    got = _json.load(open(out, encoding="utf-8"))
+    assert [c["bookList"] for c in got[0]["extra_candidates"]] == ["a.browser"], got
+
+
+def test_pipeline_browser_plan():
+    base = build_plan("_work", None, "book.json", None, "G")
+    assert [x["step"] for x in base] == list(ALL_STEPS)  # 默认不启用浏览器
+    assert "browser_merge" not in {x["step"] for x in base}
+    drive = build_plan("_work", None, "book.json", None, "G",
+                       {"browser_drive": True, "browser_limit": 20})
+    steps = [x["step"] for x in drive]
+    assert steps.index("probe") < steps.index("browser_drive") < steps.index("browser") \
+        < steps.index("browser_merge") < steps.index("refine")
+    by = {x["step"]: x for x in drive}
+    assert "--limit" in by["browser_drive"]["args"] and "20" in by["browser_drive"]["args"]
+    assert "--mode" in by["browser"]["args"] and "consume" in by["browser"]["args"]
+    assert by["refine"]["args"][by["refine"]["args"].index("--in") + 1].endswith("candidates_merged.json")
+    # 纯本地已有证据并入：只插 browser_merge，不驱动浏览器
+    local = build_plan("_work", None, "book.json", None, "G",
+                       {"browser_evidence": "_work/browser_probe/candidates_from_browser.json"})
+    lsteps = [x["step"] for x in local]
+    assert "browser_merge" in lsteps and "browser_drive" not in lsteps and "browser" not in lsteps
+
+
+# ---------- 审计回归：强挑战判据 / 限流停手 / 端口 UA / 计划一致性 / 降级哨兵 ----------
+def test_browser_audit_regressions():
+    import tempfile
+    # 强挑战标记直接停手；正常分类页角标不误杀；弱标记仅空壳页停手
+    assert content_is_blocked("Just a moment")
+    assert content_is_blocked("login_required")
+    assert not content_is_blocked("会员专享 VIP专享 验证码登录", 30)
+    assert content_is_blocked("请先登录", 0)
+    assert not content_is_blocked("请先登录", 30)
+    # 限流即止：RATE_LIMITED 也纳入合规停手根因
+    assert "RATE_LIMITED" in BLOCKED_ROOT_CAUSES
+    assert is_blocked_row({"url": "https://r.com", "root_cause": "RATE_LIMITED"})
+    # html_limit 不是死参数
+    assert "slice(0, 12345)" in probe_js(12345)
+    assert "slice(0, 90000)" in probe_js()
+    # /json/version UA 判据拒绝 WorkBuddy Electron
+    import browser_probe as bp
+    class _Resp(object):
+        def __init__(self, body):
+            self._b = body.encode("utf-8")
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n=None):
+            return self._b
+    class _Opener(object):
+        def __init__(self, version, pages):
+            self.version, self.pages = version, pages
+        def open(self, req, timeout=2):
+            url = getattr(req, "full_url", str(req))
+            return _Resp(self.version if url.endswith("/json/version") else self.pages)
+    old = bp.build_opener
+    try:
+        bp.build_opener = lambda *a, **k: _Opener(
+            '{"Browser":"WorkBuddy/1.0 Electron/30"}', '[{"webSocketDebuggerUrl":"ws://x"}]')
+        assert bp._port_is_real_browser(9231) is False
+        bp.build_opener = lambda *a, **k: _Opener(
+            '{"Browser":"Chrome/130.0.0.0"}', '[{"webSocketDebuggerUrl":"ws://x"}]')
+        assert bp._port_is_real_browser(9231) is True
+    finally:
+        bp.build_opener = old
+    # 取证目录不存在时纯本地消费优雅返回空证据
+    d = tempfile.mkdtemp()
+    assert consume(os.path.join(d, "not_exist")) == []
+    # 降级哨兵存在时消费不中断
+    bd = os.path.join(d, "browser_probe")
+    os.makedirs(bd, exist_ok=True)
+    with open(os.path.join(bd, DRIVE_UNAVAILABLE_FLAG), "w", encoding="utf-8") as f:
+        f.write("n/a\n")
+    assert consume(bd) == []
+
+
+def test_pipeline_browser_contract_audit():
+    # 显式 steps 为精确白名单，CLI 开关不得越权追加浏览器步骤
+    sub = build_plan("_work", ["collect", "lint"], "book.json", None, "G",
+                     {"browser_drive": True,
+                      "browser_evidence": "_work/custom/candidates_from_browser.json"})
+    assert [x["step"] for x in sub] == ["collect", "lint"]
+    # 计划即执行：--detect 无条件存在
+    drive = build_plan("_work", None, "book.json", None, "G", {"browser_drive": True})
+    bd = {x["step"]: x for x in drive}["browser_drive"]
+    assert "--detect" in bd["args"] and any(
+        str(a).endswith("detect_result.json") for a in bd["args"])
+    # 双开关并用：consume 产物路径与 merge 消费路径一致
+    both = build_plan("_work", None, "book.json", None, "G",
+                      {"browser_drive": True,
+                       "browser_evidence": "_work/shared/candidates_from_browser.json"})
+    by = {x["step"]: x for x in both}
+    assert by["browser"]["out"] == "_work/shared/candidates_from_browser.json"
+    assert by["browser_merge"]["args"][by["browser_merge"]["args"].index("--browser") + 1] \
+        == by["browser"]["out"]
+
+
+# ---------- 二轮审计回归：JSON 原始响应接线 / 裸文件名路径归一 / 降级可见性 ----------
+def test_browser_second_round_regressions():
+    import json as _json
+    import subprocess
+    import sys
+    import tempfile
+    d = tempfile.mkdtemp()
+    try:
+        bd = os.path.join(d, "browser_probe")
+        os.makedirs(bd, exist_ok=True)
+        rec = {"name": "接口源", "url": "https://api.example.com", "render_kind": "ssr_or_static",
+               "probe": {"html": "<html><body>{}</body></html>", "linkCount": 0,
+                         "raw": {"status": 200,
+                                 "sample": '{"data":{"list":[{"title":"甲","url":"/b/1"},'
+                                           '{"title":"乙","url":"/b/2"},{"title":"丙","url":"/b/3"}]}}'}}}
+        with open(os.path.join(bd, "api.json"), "w", encoding="utf-8") as f:
+            f.write(_json.dumps(rec, ensure_ascii=False))
+        rec_p = dict(rec, name="JSONP源", url="https://jsonp.example.com",
+                     probe=dict(rec["probe"], raw=dict(
+                         rec["probe"]["raw"],
+                         sample='cb({"data":{"list":[{"title":"甲","url":"/b/1"},'
+                                '{"title":"乙","url":"/b/2"},{"title":"丙","url":"/b/3"}]}})')))
+        with open(os.path.join(bd, "jsonp.json"), "w", encoding="utf-8") as f:
+            f.write(_json.dumps(rec_p, ensure_ascii=False))
+        rows = consume(bd)
+        by_url = {r["url"]: r for r in rows}
+        assert len(by_url) == 2, by_url
+        for u in ("https://api.example.com", "https://jsonp.example.com"):
+            r = by_url[u]
+            assert any(c["bookList"].startswith("@json:") for c in r["candidates"]), r
+            assert r["candidates"], r
+        # 裸文件名 --browser-evidence 归入取证目录，与 browser 步骤产物一致
+        plan = build_plan("_work", None, "book.json", None, "G",
+                          {"browser_drive": True, "browser_evidence": "custom_browser.json"})
+        by = {x["step"]: x for x in plan}
+        assert by["browser"]["out"].endswith(os.path.join("browser_probe", "custom_browser.json"))
+        assert by["browser_merge"]["args"][by["browser_merge"]["args"].index("--browser") + 1] \
+            == by["browser"]["out"]
+        # 降级哨兵存在时合并步骤输出可见告警
+        with open(os.path.join(bd, DRIVE_UNAVAILABLE_FLAG), "w", encoding="utf-8") as f:
+            f.write("n/a\n")
+        inp = os.path.join(d, "candidates.json")
+        with open(inp, "w", encoding="utf-8") as f:
+            f.write("[]")
+        out = os.path.join(d, "merged.json")
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                              "merge_browser_candidates.py")
+        proc = subprocess.run([sys.executable, script, "--in", inp,
+                               "--browser", os.path.join(bd, "candidates_from_browser.json"),
+                               "--out", out], capture_output=True, text=True)
+        assert proc.returncode == 0 and "BROWSER_EVIDENCE_DEGRADED" in (proc.stdout + proc.stderr), proc
+    finally:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     p = argparse.ArgumentParser(description="离线回归自检（无需手机端在线）")
     p.add_argument("--cache-dir", default="_work", help="真实快照缓存目录")
@@ -1203,6 +1475,14 @@ def main():
     case("URL选项解析与GSON宽松对齐", test_split_url_options)
     case("浏览器取证：探测降级与目标构造", test_browser_probe_detect_and_targets)
     case("浏览器取证：产物消费契约", test_browser_probe_consume)
+    case("浏览器取证补强：合规门与产物键", test_browser_probe_compliance_and_key)
+    case("浏览器取证补强：纯本地消费与控量", test_browser_probe_consume_lifecycle_and_limits)
+    case("编排闭环：浏览器证据并入精修候选池", test_merge_browser_candidates_closure)
+    case("编排闭环：合并脚本命令行边界", test_merge_browser_candidates_cli)
+    case("编排闭环：可选浏览器步骤与决策链透传", test_pipeline_browser_plan)
+    case("审计回归：强挑战判据/限流停手/端口UA/降级哨兵", test_browser_audit_regressions)
+    case("审计回归：编排计划一致性与双开关路径", test_pipeline_browser_contract_audit)
+    case("二轮审计回归：JSON原始响应/裸文件名路径/降级可见性", test_browser_second_round_regressions)
     case("请求规格构造（method/body/headers）", test_parse_url_options_request)
     case("复测：噪声入口标题降权", test_rank_entry_noise_title_downweight)
     for name, passed, err in CASES:

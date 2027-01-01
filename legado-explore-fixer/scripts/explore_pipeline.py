@@ -7,6 +7,9 @@
 步骤顺序（固定）：
   collect → lint → consistency → detect → retry → probe → refine → apply
   → sync → connectivity → coverage → append → verify → report
+可选第三观测点步骤（默认关闭，仅显式启用时插入 probe 与 refine 之间）：
+  browser_drive → browser（纯本地消费）→ browser_merge（并入精修候选池）
+  启用方式：--browser-drive、--browser-evidence <已有产物> 或 --steps 含对应步骤名。
 
 写操作默认全部预览：
   - apply   : 写回权威文件（--backup，默认执行，属本机文件写，可 --out 重定向）
@@ -29,6 +32,10 @@ from common import dump_json, note
 
 ALL_STEPS = ("collect", "lint", "consistency", "detect", "retry", "probe", "refine",
              "apply", "sync", "connectivity", "coverage", "append", "verify", "report")
+# 可选浏览器取证步骤：仅显式启用（--browser-drive / --browser-evidence / --steps）时插入，
+# 默认不启动外部浏览器技能，保持零耦合与纯本地最小化。
+BROWSER_STEPS = ("browser_drive", "browser", "browser_merge")
+FULL_ORDER = ALL_STEPS[:7] + BROWSER_STEPS + ALL_STEPS[7:]
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -37,17 +44,34 @@ def _p(run_dir, name):
 
 
 def build_plan(run_dir, steps=None, source_file="", sources=None, group="", opts=None):
-    """纯函数：返回 [{step, script, args, out}]，按 ALL_STEPS 顺序排列。"""
+    """纯函数：返回 [{step, script, args, out}]，按 FULL_ORDER 顺序排列。"""
     o = dict(opts or {})
     run_dir = run_dir or "_work"
-    want = list(ALL_STEPS) if not steps else [s for s in ALL_STEPS if s in set(steps)]
-    unknown = [s for s in (steps or []) if s not in ALL_STEPS]
+    unknown = [s for s in (steps or []) if s not in FULL_ORDER]
     if unknown:
         raise ValueError("未知步骤: " + ",".join(unknown))
+    # 显式 steps 为精确白名单：CLI 开关不得越权追加浏览器步骤；仅缺省 steps 时由开关驱动
+    enabled = set(steps) if steps else set(ALL_STEPS)
+    if not steps:
+        if o.get("browser_drive"):
+            enabled.update(BROWSER_STEPS)
+        if o.get("browser_evidence"):
+            enabled.add("browser_merge")
+    want = [s for s in FULL_ORDER if s in enabled]
     src_json = sources or _p(run_dir, "sources.json")
     detect = _p(run_dir, "detect_result.json")
     retry = _p(run_dir, "retry_focused.json")
     candidates = _p(run_dir, "candidates.json")
+    # 两开关并用时以 --browser-evidence 所在目录为取证产物目录，保证 consume 与 merge 路径一致
+    ev = o.get("browser_evidence") or ""
+    browser_dir = (o.get("browser_out") or (os.path.dirname(ev) if ev else "")
+                   or _p(run_dir, "browser_probe"))
+    # 裸文件名按取证目录归一，避免产物路径脱节或写入脚本目录
+    browser_cands = (os.path.join(browser_dir, os.path.basename(ev))
+                     if ev and not os.path.dirname(ev)
+                     else (ev or os.path.join(browser_dir, "candidates_from_browser.json")))
+    candidates_merged = _p(run_dir, "candidates_merged.json")
+    refine_in = candidates_merged if "browser_merge" in want else candidates
     refine = _p(run_dir, "refine_result.json")
     conn = _p(run_dir, "connectivity_result.json")
     ckpt = ["--checkpoint-every", str(o.get("checkpoint_every", 20)),
@@ -84,9 +108,25 @@ def build_plan(run_dir, steps=None, source_file="", sources=None, group="", opts
                      "args": ["--in", retry, "--sources", src_json, "--out", candidates,
                               "--eval-timeout", str(o.get("eval_timeout", 60))] + ckpt,
                      "out": candidates})
+    if "browser_drive" in want:
+        # 计划即执行：无条件带 --detect，缺文件由 browser_probe.main 容错，避免 dry-run 与实跑漂移
+        a = ["--mode", "drive", "--sources", src_json, "--detect", detect, "--out", browser_dir]
+        if o.get("browser_limit", 0) > 0:
+            a += ["--limit", str(o["browser_limit"])]
+        plan.append({"step": "browser_drive", "script": "browser_probe.py",
+                     "args": a, "out": browser_dir})
+    if "browser" in want:
+        plan.append({"step": "browser", "script": "browser_probe.py",
+                     "args": ["--mode", "consume", "--out", browser_dir],
+                     "out": browser_cands})
+    if "browser_merge" in want:
+        plan.append({"step": "browser_merge", "script": "merge_browser_candidates.py",
+                     "args": ["--in", candidates, "--browser", browser_cands,
+                              "--out", candidates_merged],
+                     "out": candidates_merged})
     if "refine" in want:
         plan.append({"step": "refine", "script": "refine.py",
-                     "args": ["--in", candidates, "--sources", src_json, "--out", refine,
+                     "args": ["--in", refine_in, "--sources", src_json, "--out", refine,
                               "--timeout", str(o.get("refine_timeout", 35)),
                               "--min-books", str(o.get("min_books", 1))] + ckpt,
                      "out": refine})
@@ -144,7 +184,13 @@ def main():
     p.add_argument("--sources", help="已收集的 sources.json（缺省由 collect 步骤产出）")
     p.add_argument("--group", default="", help="目标容器分组名")
     p.add_argument("--run-dir", default="_work", help="中间产物目录")
-    p.add_argument("--steps", default="", help="逗号分隔步骤子集；缺省全部")
+    p.add_argument("--steps", default="", help="逗号分隔步骤子集；缺省全部（可选 browser_drive,browser,browser_merge）")
+    p.add_argument("--browser-drive", action="store_true",
+                   help="启用第三观测点取证（探测→驱动→消费→并入精修；默认关闭）")
+    p.add_argument("--browser-evidence", default="",
+                   help="已有 candidates_from_browser.json 路径：纯本地并入精修，不启动浏览器")
+    p.add_argument("--browser-out", default="", help="浏览器取证产物目录（缺省 <run-dir>/browser_probe）")
+    p.add_argument("--browser-limit", type=int, default=0, help="浏览器取证源数上限（0=不限）")
     p.add_argument("--dry-run", action="store_true", help="只打印并落 plan.json，不执行")
     p.add_argument("--detect-timeout", type=int, default=40)
     p.add_argument("--retry-timeout", type=int, default=25)
@@ -162,7 +208,9 @@ def main():
             "refine_timeout": args.refine_timeout, "max_entries": args.max_entries,
             "min_books": args.min_books, "checkpoint_every": args.checkpoint_every,
             "max_seconds": args.max_seconds, "apply_sync": args.apply_sync,
-            "apply_append": args.apply_append}
+            "apply_append": args.apply_append, "browser_drive": args.browser_drive,
+            "browser_evidence": args.browser_evidence, "browser_out": args.browser_out,
+            "browser_limit": args.browser_limit}
     plan = build_plan(args.run_dir, steps, args.file, args.sources, args.group, opts)
     if not os.path.isdir(args.run_dir):
         os.makedirs(args.run_dir, exist_ok=True)

@@ -105,13 +105,22 @@ App 抓取失败/空壳/CSR 疑似时，可启用本地有头浏览器作第三�
 
 ```bash
 python browser_probe.py --mode detect
-python browser_probe.py --mode drive --sources _work/sources.json --detect _work/detect_result.json --out _work/browser_probe
+python browser_probe.py --mode drive --sources _work/sources.json --detect _work/detect_result.json --out _work/browser_probe --limit 20
 python browser_probe.py --mode consume --out _work/browser_probe
+python merge_browser_candidates.py --in _work/candidates.json \
+    --browser _work/browser_probe/candidates_from_browser.json --out _work/candidates_merged.json
+# 精修消费合并后的候选池：
+python refine.py --in _work/candidates_merged.json --sources _work/sources.json --out _work/refine_result.json
 ```
 
-- 探测不成立（宿主环境未装 chrome-devtools 技能或无可连接的有头浏览器）时输出 `BROWSER_PROBE_UNAVAILABLE` 并以退出码 0 结束——优雅降级，其余链路不受影响；成立时输出 `BROWSER_PROBE_READY`。
+一键编排闭环：`explore_pipeline.py --browser-drive --browser-limit 20`（或已有证据时用
+`--browser-evidence _work/browser_probe/candidates_from_browser.json`）；可选步骤
+`browser_drive → browser → browser_merge` 默认关闭，只在显式启用时插入 `probe` 与 `refine` 之间。
+
+- 探测不成立（宿主环境未装 chrome-devtools 技能或无可连接的有头浏览器）时输出 `BROWSER_PROBE_UNAVAILABLE` 并以退出码 0 结束——优雅降级，其余链路不受影响；成立时输出 `BROWSER_PROBE_READY`。端口判定排除 WorkBuddy 自身 Electron；真值探测不调用自动全局安装的 `cli_run.cjs`，daemon 不回退硬编码 `9223`。
+- 取证目标排除 PASS 源及命中 `WAF_BLOCK` / `LOGIN_REQUIRED` / 付费墙 / 错误页的源；渲染页二次命中拦截/鉴权标记记 `compliance_blocked=true` 且不派生候选。产物键为「名称短前缀 + 主键短哈希」防同名覆盖，`--limit` 控制批量规模。
 - 取证产物（渲染 DOM 统计、原始响应特征、`render_kind`）用于**死因归类**：登录重定向=鉴权类归档、502/域名停放=站点侧不可修、原始 HTML 无结构而渲染 DOM 有结构=CSR（入口追加 `webView` 选项修复通道）。
-- 消费产物 `candidates_from_browser.json` 与探测候选同构，可并入精修链路实测；浏览器侧结论属候选，App 真机 `debug_source` 仍是唯一裁决。
+- `consume` 纯本地执行（不启动常驻服务与浏览器），每源最多 3 个候选；`candidates_from_browser.json` 经 `merge_browser_candidates.py` 按 `url` 并入 `extra_candidates` 后交 `refine.py` 实测。浏览器侧结论属候选，App 真机 `debug_source` 仍是唯一裁决。
 - 合规红线：登录墙/验证码不绕过。
 
 ### 2.5 阶段 4 写回权威文件
