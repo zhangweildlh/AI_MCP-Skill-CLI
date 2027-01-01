@@ -16,7 +16,7 @@
 用法：
   python verify_dual.py --file "D:/x.json" \
       --detect _work/detect_result.json --retry _work/retry_focused.json \
-      --container-group "🔞第一版主－ZW" --content-check \
+      --container-group "<目标容器分组名>" --content-check \
       --out _work/verify_dual_result.json
 """
 import argparse

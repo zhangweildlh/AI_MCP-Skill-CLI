@@ -12,7 +12,7 @@
 用法：
   python append_verified.py --detect _work/detect_result.json \
       --retry _work/retry_focused.json --connectivity _work/connectivity_result.json \
-      --group "🔞第一版主－ZW" --batch-size 50 --dry-run --out _work/append_result.json
+      --group "<目标容器分组名>" --batch-size 50 --dry-run --out _work/append_result.json
 """
 import argparse
 import time

@@ -11,9 +11,7 @@
       [--workers 16] [--timeout 10] [--web-url http://host:1122]
 """
 import argparse
-import json
 import ssl
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request

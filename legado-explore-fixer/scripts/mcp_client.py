@@ -67,7 +67,9 @@ def normalize_auth(auth):
 
 
 class MCP:
-    def __init__(self, cfg=_default_cfg(), group="legado"):
+    def __init__(self, cfg=None, group="legado"):
+        # 配置在实例化时解析（非导入时求值），保证环境变量在导入后设置仍生效
+        cfg = _default_cfg() if cfg is None else cfg
         self.url, auth = load_endpoint(cfg, group)
         self.headers = {
             "Content-Type": "application/json",

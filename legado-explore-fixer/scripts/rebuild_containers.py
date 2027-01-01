@@ -6,9 +6,7 @@
 用法：python rebuild_containers.py --file "D:/x.json" --group "目标分组" \
         --dynamic true --batch-size 50 --out _work/container_result.json
 """
-import json
 import time
-from collections import Counter
 
 from mcp_client import MCP
 from common import (load_json, dump_json, eligible, parse_kinds, kind_urls,

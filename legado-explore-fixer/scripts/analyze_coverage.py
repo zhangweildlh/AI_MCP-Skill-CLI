@@ -8,7 +8,7 @@
 用法：
   python analyze_coverage.py --file "D:/x.json" \
       --detect _work/detect_result.json --retry _work/retry_focused.json \
-      --group "🔞第一版主－ZW" --out _work/container_coverage.json
+      --group "<目标容器分组名>" --out _work/container_coverage.json
 """
 import argparse
 from collections import Counter

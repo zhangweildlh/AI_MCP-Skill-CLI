@@ -5,7 +5,6 @@
 用法：python verify.py --file "D:/x.json" --group "目标分组" \
         --out _work/verify_result.json [--content-check] [--timeout 30]
 """
-import json
 import time
 
 from mcp_client import MCP

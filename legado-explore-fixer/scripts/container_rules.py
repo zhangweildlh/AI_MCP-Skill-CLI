@@ -19,6 +19,10 @@ from collections import Counter
 PRUNE_ACTIONS = {"DEAD_LINK", "DEAD_NET", "INVALID_RULE"}
 UNFIXABLE_REASONS = {"NETWORK_RESET", "ERROR_PAGE", "EMPTY_DOWNLOAD_LINK",
                      "BAD_URL_SCHEME", "LOGIN_REQUIRED"}
+# 明确网络死类（连接层重置/拒绝/SSL/DNS），区别于「证据不足 / 站点侧不可修 / 鉴权」
+NET_DEAD_HTTP_CODES = ("NET_RESET", "NET_SSL", "NET_DNS")
+# 不可自动剔除的站点侧不可修与合规边界原因码（网络重置单列，须多轮稳定证据）
+PRESERVE_REASONS = (UNFIXABLE_REASONS - {"NETWORK_RESET"}) | {"WAF_BLOCK"}
 AUTH_MARKERS = ("need_login", "login_required", "需要登录", "验证码", "captcha",
                 "cloudflare", "cf 盾", "cf盾", "5 秒盾", "paywall", "付费墙")
 RATE_MARKERS = ("搜索间隔", "频繁请求", "429", "冷却", "rate_limit")
@@ -173,38 +177,43 @@ def classify_container_fields(container, expected_url=None, source_state=None):
 
 
 def container_prune_verdict(url, detect, retry, conn):
-    """删除侧交叉判据：保护集优先，证据不足一律保留。
+    """删除侧交叉判据：保护集优先，证据不足与站点侧不可修一律保留。
+    与 SKILL.md §4.1/§4.3 及 references/容器准入剔除与五层判据.md §1.1/§3 同口径：
+    - 明确死链（HTTP 404/410）→ DEAD_LINK；
+    - 明确网络死（连接重置/拒绝/SSL/DNS 或 NETWORK_RESET）→ DEAD_NET，
+      仍须上层多轮稳定性收敛后才允许剔除；
+    - 实测失败或无入口且复测未通过 → INVALID_RULE；
+    - 未判定、鉴权/验证码/付费墙、错误页、空下载链接、缺协议等站点侧不可修 → UNTESTED 保留。
     返回 (action, reason, evidence)；
     action ∈ KEEP / DEAD_LINK / DEAD_NET / INVALID_RULE / UNTESTED。
     """
-    d = detect.get(url, {})
-    r = retry.get(url, {})
-    c = conn.get(url, {})
+    d = detect.get(url, {}) or {}
+    r = retry.get(url, {}) or {}
+    c = conn.get(url, {}) or {}
     code = c.get("code")
     st = c.get("status", "")
     d_status = d.get("status", "NOT_TESTED")
     d_reason = d.get("reason", "")
     r_status = r.get("retry_status", "")
     r_reasons = r.get("retry_reasons", []) or []
+    ev = {"http": st, "detect": d_status, "detect_reason": d_reason,
+          "retry": r_status, "retry_reasons": r_reasons}
 
     # 实测通过一律保护，避免网络波动误删
     if d_status == "PASS" or r_status == "PASS_BY_REORDER":
-        return "KEEP", "VERIFIED_PASS", {"detect": d_status, "retry": r_status, "http": st}
+        return "KEEP", "VERIFIED_PASS", ev
     if code in (404, 410):
-        return "DEAD_LINK", "HTTP_%d" % code, {"http": st, "detect": d_status, "retry": r_status}
+        return "DEAD_LINK", "HTTP_%d" % code, ev
+    # 站点侧不可修 / 鉴权 / 合规边界：标注保留，不写成规则失效或网络死
+    if d_reason in PRESERVE_REASONS or any(x in PRESERVE_REASONS for x in r_reasons):
+        return "UNTESTED", "UNFIXABLE_OR_AUTH", ev
+    net_dead = (classify_http(c) in NET_DEAD_HTTP_CODES or d_reason == "NETWORK_RESET"
+                or "NETWORK_RESET" in r_reasons)
+    if net_dead:
+        return "DEAD_NET", st or d_reason or "NET_DEAD", ev
     if d_status in ("FAIL", "NO_KIND_URL") and r_status != "PASS_BY_REORDER":
-        return "INVALID_RULE", "DETECT_" + d_status, {
-            "detect": d_status, "detect_reason": d_reason,
-            "retry": r_status, "retry_reasons": r_reasons, "http": st}
-    if code is None and (d_status in ("NO_RESULT", "FAIL") or d_reason in UNFIXABLE_REASONS or
-                         any(x in UNFIXABLE_REASONS for x in r_reasons)):
-        return "DEAD_NET", st + "|" + (d_reason or "UNREACHABLE"), {
-            "http": st, "detect": d_status, "detect_reason": d_reason,
-            "retry": r_status, "retry_reasons": r_reasons}
-    if d_status == "NO_RESULT" and r_status == "STILL_FAIL":
-        return "INVALID_RULE", "RETRY_STILL_FAIL", {
-            "detect": d_status, "detect_reason": d_reason, "http": st}
-    return "UNTESTED", "INSUFFICIENT_EVIDENCE", {"http": st, "detect": d_status, "retry": r_status}
+        return "INVALID_RULE", "DETECT_" + d_status, ev
+    return "UNTESTED", "INSUFFICIENT_EVIDENCE", ev
 
 
 def container_admission_verdict(url, detect, retry, conn):

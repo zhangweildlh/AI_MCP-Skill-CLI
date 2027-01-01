@@ -24,7 +24,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from urllib.request import build_opener, ProxyHandler, Request
 
@@ -163,7 +162,7 @@ class BrowserCli(object):
     def call(self, tool, *args):
         """调用宿主 CLI 工具；编排启动窗口的瞬态失败（如 FileNotFoundError）重试一次。"""
         last = None
-        for attempt in range(2):
+        for _ in range(2):
             try:
                 proc = subprocess.run([self.node, self.bin, tool, *args],
                                       capture_output=True, text=True, encoding="utf-8",

@@ -17,7 +17,6 @@
   python append_containers.py --urls-file urls.txt --group "网络小说" --dry-run
 """
 import argparse
-import json
 import time
 
 from mcp_client import MCP
