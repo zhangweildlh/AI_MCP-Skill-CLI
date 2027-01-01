@@ -27,23 +27,26 @@
 
 ### 2.1 步一 预筛
 
-目的：把输入归一化，剔除网络不可达源，挑出规则结构非法源，形成待真机校验集合。
+目的：把输入归一化，剔除书源 URL 不可达/访问失败的源，挑出规则结构非法源，形成待校验集合。
 
 ```bash
 python doctor_prefilter.py --in sources.json --out run/prefilter.json --lint-out run/lint.json
 python doctor_prefilter.py --from-web --out run/prefilter.json --lint-out run/lint.json
+# 可选：URL 门控参数（默认 20s×3 轮）
+python doctor_prefilter.py --in sources.json --out run/prefilter.json --lint-out run/lint.json \
+    --url-gate-timeout 20 --url-gate-retries 3
 ```
 
 | 产出分类 | 含义 | 后续处置 |
 |---|---|---|
-| `NEED_CHECK` | 进入真机校验：结构可达；或单次连通失败、访问控制/挑战页、别名 URL（均不离线判死） | 进入真机五链路校验，命中阻断即停手 |
+| `NEED_CHECK` | 进入校验：书源 URL 可达（2xx 且非挑战页）且无阻断；或别名标签型 URL | 进入五链路校验（`--backend auto` 本地优先），命中阻断即停手 |
 | `STRUCT_INVALID` | 静态校验存在 error（规则键缺失、URL 字段误写 XPath、JS 语法错误、正则无法编译、类型错配、Rhino 不支持语法等） | 直接进入自动精修候选 |
-| `DEAD_SITE` | 仅明确 HTTP 404/410 | 站点侧不可修，按授权处置 |
+| `DEAD_SITE` | 书源 URL 不可达/访问失败：连接层失败、非 2xx、访问控制/挑战页（20s×3 轮复核仍失败） | 按口径直接判失效书源，不再验证、不再精修；不自动删除，按授权处置 |
 | `SKIPPED_PRIVATE` | 私网/回环/链路本地/云元数据地址 | 合规排除，不发起抓取 |
 
 去重策略：按 `bookSourceUrl` 去重，保留顺序为「启用 > 注释完整 > 分组多 > 更新时间新」。
 
-附加字段（不改变分类，供精修与人工参考）：`probe_bucket`（`compliance`/`alias`/`blocked`/`dead`/`transient`/`ok`）；`waf_suspected`/`waf_marker` 命中挑战页标记（优先查反爬而非改规则）；`charset_hint` 为 GBK/BIG5 等编码提示（S1 的 charset 变体依据）。连通性按 host 归并探测，同域只发一次请求，`host_probe_count` 记录去重后的探测数；单次探测失败与别名标签不得离线判死站。
+附加字段（不改变分类，供精修与人工参考）：`probe_bucket`（`compliance`/`alias`/`blocked`/`dead`/`transient`/`ok`，证据桶）、`url_gate`（`URL_REACHABLE`/`URL_UNREACHABLE_SKIPPED`/`ALIAS_LABEL_SKIPPED`/`PRIVATE_SKIPPED`，门控结论）、`probe_attempts`（URL 门控实际复核轮数）；`waf_suspected`/`waf_marker` 命中挑战页标记（优先查反爬而非改规则）；`charset_hint` 为 GBK/BIG5 等编码提示（S1 的 charset 变体依据）。连通性按 host 归并探测，同域只发一次请求，`host_probe_count` 记录去重后的探测数；URL 门控按 `url_gate_timeout`（默认 20s）最多 `url_gate_retries`（默认 3）轮复核，命中访问控制/挑战页不重试、不绕过。
 
 ### 2.2 步二 静态规则链（第五链路）
 
@@ -72,21 +75,29 @@ python doctor_lint.py --in sources.json --out run/lint.json
 
 `lint.json` 的每条 issue 带 `fix_rule`（可选 `R1`/`R2`/`R3`）与汇总 `error_dist`/`warning_dist`；error 决定该源在预筛进入 `STRUCT_INVALID`。
 
-### 2.3 步三 真机五链路校验
+### 2.3 步三 五链路校验
 
-目的：用 App 原生规则引擎判定搜索、详情、目录、正文，并合并静态规则链结果。
+目的：判定搜索、详情、目录、正文，并合并静态规则链结果。默认 `--backend auto`：能力满足的源走本地复刻（不占用 MCP 单通道），能力不足的源自动回退手机端 MCP。
 
 ```bash
 python doctor_check.py --in run/prefilter.json --lint-in run/lint.json --out run/check_result.json
+# 方案 A′：本地优先 + 审计四件套（需 --sources 提供源规则；--audit-dir 缺省与 --out 同目录）
+python doctor_check.py --in run/prefilter.json --lint-in run/lint.json \
+    --sources sources.json --out run/check_result.json --backend auto --audit-dir run/audit
+python doctor_check.py --in run/prefilter.json --lint-in run/lint.json \
+    --sources sources.json --out run/check_result.json --backend local --workers 8
 ```
+
+本地能力分级与回退（`doctor_backend.local_capability()`）：`LOCAL_OK`（纯声明式规则）→ `LOCAL_JS_OK`（含 JS，Node 沙箱可执行）→ `NEEDS_WEBVIEW`（webView 渲染）→ `NEEDS_APP`（登录态/`java.ajax` 等网络 API/`@xpath:`/多级规则列表/无 Node）。`auto` 下前三者以外有 MCP 通道即回退，无通道记 `unavailable`（UNJUDGED，不冒充有效）。审计产物：`local_capabilities.json`、`fallback_plan.json`、`local_gaps.json`、`consistency_report.json`。
 
 约束与处置：
 
-1. 单批不超过 `batch_size`（App 硬上限 50），批次之间串行。
+1. 单批不超过 `batch_size`（App 硬上限 50），批次之间串行；本地后端按 `--workers` 并发（同 host 限速 0.2s，单请求 20s×3 轮）。
 2. `check_source` 对 `urls` 中不存在的源会整批原子报错「未找到源:」，脚本自动剔除该源后重试本批。
-3. 校验期 `debug_source` 与 `eval_js` 报忙，不得并发调用。
+3. 校验期 `debug_source` 与 `eval_js` 报忙，不得并发调用（本地后端不受此限）。
 4. 整批超时按 `check_timeout` 控制；超时的批次记为未判定，进入退避重试队列。
 5. 批检未返回（被丢弃或未轮到）的 `NEED_CHECK` 源一律记 `UNJUDGED`，**不得默认判有效**；`UNJUDGED` 在报告中独立成桶，既不自动删除也不计入通过。
+6. 预筛 `DEAD_SITE`（书源 URL 不可达/访问失败）直接判失效书源，不进入校验与诊断，不生成精修候选。
 
 ### 2.4 步四 逐源诊断
 
@@ -94,10 +105,15 @@ python doctor_check.py --in run/prefilter.json --lint-in run/lint.json --out run
 
 ```bash
 python doctor_diagnose.py --in run/check_result.json --out run/diagnose.json
+# 方案 A′：本地优先诊断（需 --sources；--golden 触发一致率安全阀）
+python doctor_diagnose.py --in run/check_result.json --sources sources.json \
+    --out run/diagnose.json --backend auto --golden golden_sources.json
 # 可选：把「仅发现失效但四链路正常」的有效源也按发现阶段诊断（默认不改 VALID 口径）
 python doctor_diagnose.py --in run/check_result.json --sources sources.json \
     --include-discover-failed --out run/diagnose_discover.json
 ```
+
+一致率安全阀：`--golden` 给出黄金样本（书源数组或 `[{url, source}]`）时，对每个样本同时跑本地与 MCP 诊断，比较四链路结论；一致率低于 90% 置 `safe_mode`，后续源全部降级回 MCP 并写入 `consistency_report.json`。
 
 ### 2.4.1 可选第三观测点（浏览器取证）
 
@@ -172,7 +188,7 @@ python doctor_pipeline.py --run-dir run/x --sources sources.json --steps prefilt
 python doctor_pipeline.py --run-dir run/x --from-web --dry-run     # 只打印计划
 ```
 
-`--steps` 取 `all`（默认七步）或逗号子集；`--delete-failed` 与 `--apply` 同时给出才会在回写步真正删除；任一步非零退出即停，计划会写入 `plan.json`。
+`--steps` 取 `all`（默认七步）或逗号子集；`--delete-failed` 与 `--apply` 同时给出才会在回写步真正删除；任一步非零退出即停，计划会写入 `plan.json`。方案 A′ 开关（`--backend auto|local|mcp`、`--audit-dir`、`--workers`、`--golden`）按步骤白名单透传：`--backend/--audit-dir/--sources/--workers` 只进 `check`，`--backend/--audit-dir/--golden/--sources` 只进 `diagnose`，不广播到 prefilter/fix/writeback。
 
 ## 3. 断点续跑与并发纪律
 

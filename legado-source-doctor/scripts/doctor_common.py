@@ -32,8 +32,11 @@ DEFAULTS = {
     "batch_size": 50,         # check_source 单批上限（App 硬上限 50）
     "check_timeout": 240,     # check_source 整批超时（秒）
     "debug_timeout": 45,      # debug_source 单源超时（秒）
+    "mcp_http_timeout": 330,  # MCP HTTP 单次请求上限（秒）；调用方可用 call(timeout=) 覆盖
     "connect_workers": 16,    # 连通性预筛并发
     "connect_timeout": 10,    # 连通性预筛单请求超时（秒）
+    "url_gate_timeout": 20,   # 书源 URL 可达性门控：单次探测超时（秒）
+    "url_gate_retries": 3,    # 书源 URL 可达性门控：单 host 最多尝试轮数（仍失败→直接判失效书源）
     "max_fix_rounds": 3,      # 单源精修最大轮数
     "keyword": "测试",         # 搜索关键词
     "delete_failed": False,   # 精修失败是否从手机端删除（默认关闭，须显式开启）
@@ -49,6 +52,9 @@ ENV_MAP = {
     "LEGADO_WEB_URL": "web_url",
     "LEGADO_WEB_PORT": "web_port",
     "LEGADO_KEYWORD": "keyword",
+    "LEGADO_MCP_HTTP_TIMEOUT": "mcp_http_timeout",
+    "LEGADO_URL_GATE_TIMEOUT": "url_gate_timeout",
+    "LEGADO_URL_GATE_RETRIES": "url_gate_retries",
 }
 
 # 脚本通道默认探测的本机桥接配置候选（显式 --mcp-config / LEGADO_MCP_CONFIG 优先；
@@ -136,7 +142,8 @@ def load_config(args=None, config_path=None):
             if v is not None:
                 cfg[k] = v
     for k in ("batch_size", "web_port", "connect_workers", "connect_timeout",
-              "max_fix_rounds", "check_timeout", "debug_timeout"):
+              "max_fix_rounds", "check_timeout", "debug_timeout", "mcp_http_timeout",
+              "url_gate_timeout", "url_gate_retries"):
         cfg[k] = int(cfg[k])
     for k in ("delete_failed", "fix_dry_run", "search_probe", "verify_strict"):
         cfg[k] = as_bool(cfg[k])
@@ -226,6 +233,7 @@ class LegadoMCP:
         if not self.url:
             raise SystemExit("缺少 MCP 端点：请用 --mcp-url / LEGADO_MCP_URL / config.json 提供")
         self.token = cfg["mcp_token"]
+        self.http_timeout = int(cfg.get("mcp_http_timeout") or 330)
         self.sid = None
         self.rid = 0
         self._init()
@@ -239,13 +247,13 @@ class LegadoMCP:
             h["Mcp-Session-Id"] = self.sid
         return h
 
-    def _post(self, payload):
+    def _post(self, payload, timeout=None):
         self.rid += 1
         body = dict(payload)
         body["id"] = self.rid
         data = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(self.url, data=data, headers=self._headers(), method="POST")
-        with urllib.request.urlopen(req, timeout=330) as r:
+        with urllib.request.urlopen(req, timeout=timeout or self.http_timeout) as r:
             sid = r.headers.get("Mcp-Session-Id")
             if sid and not self.sid:
                 self.sid = sid
@@ -268,10 +276,10 @@ class LegadoMCP:
         except Exception:
             pass
 
-    def call(self, name, args=None, retries=1, backoff=2.0):
+    def call(self, name, args=None, retries=1, backoff=2.0, timeout=None):
         for attempt in range(retries + 1):
             res = self._post({"jsonrpc": "2.0", "method": "tools/call",
-                               "params": {"name": name, "arguments": args or {}}})
+                              "params": {"name": name, "arguments": args or {}}}, timeout=timeout)
             if "error" in res:
                 return {"isError": True, "text": str(res["error"])}
             content = res.get("result", {}).get("content", [])
@@ -1037,6 +1045,66 @@ def probe_bucket(probe):
     if st.get("code") is None:
         return "transient"
     return "ok"
+
+
+# ---------------------------------------------------------------- 书源 URL 可达性门控
+# 口径（用户 2027-01-01 指令）：书源 URL（bookSourceUrl）不可达/访问失败时，无论其
+# 搜索、发现、详情、目录、正文、js 是否有效，均直接判「失效书源」，不再验证、不再精修。
+# 「网络不可达」只指书源 URL 不可达/访问失败，不是整个网络环境断线。
+# 严谨称呼：书源 URL 不可达/访问失败（不得写成「网络不可达」）。
+
+URL_UNREACHABLE_LABEL = "书源 URL 不可达/访问失败"
+
+
+def is_url_probe_failure(probe):
+    """书源 URL 层是否访问失败（连接层失败 / 非 2xx 响应）。别名/合规地址不算失败。"""
+    st = probe or {}
+    if st.get("status") in ("SKIPPED_PRIVATE_ADDRESS", "SKIPPED_ALIAS_LABEL"):
+        return False
+    code = st.get("code")
+    if code is None:
+        return True
+    return not (200 <= int(code) < 300)
+
+
+def url_access_status(probe):
+    """书源 URL 可达性分层：private / alias / blocked / unreachable / reachable。"""
+    st = probe or {}
+    if st.get("status") == "SKIPPED_PRIVATE_ADDRESS":
+        return "private"
+    if st.get("status") == "SKIPPED_ALIAS_LABEL":
+        return "alias"
+    if st.get("code") in ACCESS_CONTROL_CODES or st.get("waf_marker"):
+        return "blocked"
+    if is_url_probe_failure(st):
+        return "unreachable"
+    return "reachable"
+
+
+def url_gate_verdict(probe):
+    """书源 URL 门控结论（纯函数）：{gate, access, unreachable, reason}。
+
+    gate: URL_REACHABLE / URL_UNREACHABLE_SKIPPED / ALIAS_LABEL_SKIPPED / PRIVATE_SKIPPED
+    unreachable=True 即直接判「失效书源」，后续 check / diagnose / fix 全部跳过。
+    """
+    st = probe or {}
+    access = url_access_status(st)
+    detail = str(st.get("status") or "")
+    if access == "reachable":
+        return {"gate": "URL_REACHABLE", "access": access, "unreachable": False, "reason": ""}
+    if access == "private":
+        return {"gate": "PRIVATE_SKIPPED", "access": access, "unreachable": False,
+                "reason": "合规排除：私网/回环/链路本地/云元数据地址，不发起抓取"}
+    if access == "alias":
+        return {"gate": "ALIAS_LABEL_SKIPPED", "access": access, "unreachable": False,
+                "reason": "别名/标签型 bookSourceUrl（非主机地址），交真机裁决"}
+    if access == "blocked":
+        reason = "%s（访问控制/挑战页 %s）：按口径直接判失效书源，不再验证/精修" % (
+            URL_UNREACHABLE_LABEL, st.get("waf_marker") or detail)
+    else:
+        reason = "%s（%s）：按口径直接判失效书源，不再验证/精修" % (URL_UNREACHABLE_LABEL, detail)
+    return {"gate": "URL_UNREACHABLE_SKIPPED", "access": access, "unreachable": True,
+            "reason": reason}
 
 
 def detect_access_control(text):

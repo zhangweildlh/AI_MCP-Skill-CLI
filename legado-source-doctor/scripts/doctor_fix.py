@@ -297,7 +297,9 @@ def verify_ok(diag, strict=True):
 
 
 def _push(m, src_obj):
-    r = m.call("save_source", {"source": json.dumps(src_obj, ensure_ascii=False)})
+    """save_source 单次上限 20 秒、不重试：保存 API 快速失败，避免单源长时间挂起。"""
+    r = m.call("save_source", {"source": json.dumps(src_obj, ensure_ascii=False)},
+               retries=0, timeout=20)
     return bool(r.get("isError")), str(r.get("text", ""))[:160]
 
 
@@ -320,6 +322,9 @@ def main():
                    help="浏览器取证产物 JSON（browser_probe.py --mode consume 输出；用于 B1 CSR→webView 与 B2 规则候选）")
     p.add_argument("--select", default="", help="仅处理指定 URL 子串命中的源（可逗号分隔多个）")
     p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--retries", type=int, default=1, help="MCP 单次调用重试次数（0=不重试，失败立即跳过本轮）")
+    p.add_argument("--source-budget", type=int, default=0,
+                   help="单源累计耗时预算（秒），0=不限；超出即判该源精修失败并跳过")
     p.add_argument("--dry-run", action="store_true", help="只生成候选补丁并落盘，不推真机")
     p.add_argument("--resume", action="store_true", help="跳过输出中已成功的源")
     args = p.parse_args()
@@ -340,12 +345,13 @@ def main():
     if args.limit:
         diag_rows = diag_rows[:args.limit]
 
-    fixed, attempts, failed = {}, [], []
+    fixed, attempts, failed, passed = {}, [], [], []
     if args.resume and os.path.isfile(args.out):
         prev = load_json(args.out)
         fixed = dict(prev.get("fixed", {}))
         attempts = list(prev.get("attempts", []))
-        done_urls = set(fixed) | {a.get("url") for a in attempts}
+        passed = list(prev.get("passed", []))
+        done_urls = set(fixed) | set(passed) | {a.get("url") for a in attempts}
         diag_rows = [r for r in diag_rows if r["url"] not in done_urls]
         note("RESUME skip=%d todo=%d" % (len(done_urls), len(diag_rows)))
 
@@ -364,6 +370,17 @@ def main():
         ensure_services(cfg)
         m = LegadoMCP(cfg)
     t0 = time.time()
+
+    def _snapshot():
+        return {"total": len(diag_rows), "fixed": fixed,
+                "fixed_count": len(fixed), "passed": passed,
+                "passed_count": len(passed),
+                "rule_dist": dict(Counter(v["rule"] for v in fixed.values())),
+                "attempts": attempts, "failed": failed,
+                "failed_dist": dict(Counter(str(x.get("reason", "")).split(":")[0] for x in failed)),
+                "dry_run": bool(args.dry_run),
+                "elapsed": round(time.time() - t0, 1)}
+
     for i, row in enumerate(diag_rows, 1):
         u = row["url"]
         base = remote.get(u)
@@ -371,6 +388,10 @@ def main():
             failed.append({"url": u, "reason": "SOURCE_NOT_IN_BASE"})
             continue
         diag = row["diagnosis"]
+        # 诊断已通过（四链路走通且正文页解析完成）：无需精修，也不计入未修复
+        if diag.get("debug_ok") or diag.get("error_code") == "OK":
+            passed.append(u)
+            continue
         probe_paths = None
         if cfg["search_probe"] and cfg["keyword"] and not diag.get("blocked"):
             try:
@@ -392,7 +413,15 @@ def main():
                                  "patched_paths": list(applied.keys())})
             continue
         saved_ok = False
+        budget_hit = False
+        t_source = time.time()
         for tag, patches in cands[:budget]:
+            if args.source_budget and (time.time() - t_source) > args.source_budget:
+                # 单源耗时预算耗尽：判本轮失败、跳过该源（不再尝试剩余候选）
+                budget_hit = True
+                attempts.append({"url": u, "rule": tag, "stage": "budget_exceeded",
+                                 "ok": False, "detail": "单源耗时超过 %ds 预算" % args.source_budget})
+                break
             new_src, applied = materialize(base, patches)
             if not applied:
                 continue
@@ -413,7 +442,8 @@ def main():
                 explore_tag = needs_explore_verify(tag)
                 dbg_key = explore_probe_key(base) if explore_tag else cfg["keyword"]
                 r = m.call("debug_source", {"url": u, "key": dbg_key,
-                                            "timeoutSec": cfg["debug_timeout"]}, retries=1, backoff=1.0)
+                                            "timeoutSec": cfg["debug_timeout"]},
+                           retries=args.retries, backoff=1.0, timeout=cfg["debug_timeout"] + 10)
                 d = diagnose(r.get("text", ""))
                 ok = verify_ok(d, cfg["verify_strict"])
                 if explore_tag and not d.get("explore_ok"):
@@ -440,20 +470,18 @@ def main():
             except Exception as e:
                 note("ROLLBACK_FAILED", u, type(e).__name__)
         if not saved_ok:
-            failed.append({"url": u, "reason": "VERIFY_FAILED",
+            failed.append({"url": u,
+                           "reason": "TIME_BUDGET_EXCEEDED" if budget_hit else "VERIFY_FAILED",
                            "fault_domain": diag.get("fault_domain", "")})
         if i % 20 == 0 or i == len(diag_rows):
-            note("FIX %d/%d fixed=%d elapsed=%.0fs" % (i, len(diag_rows), len(fixed), time.time() - t0))
-    dump_json({"total": len(diag_rows), "fixed": fixed,
-               "fixed_count": len(fixed),
-               "rule_dist": dict(Counter(v["rule"] for v in fixed.values())),
-               "attempts": attempts, "failed": failed,
-               "failed_dist": dict(Counter(str(x.get("reason", "")).split(":")[0] for x in failed)),
-               "dry_run": bool(args.dry_run),
-               "elapsed": round(time.time() - t0, 1)}, args.out)
-    note("FIX_DONE fixed=%d/%d dist=%s elapsed=%.0fs" %
-         (len(fixed), len(diag_rows), dict(Counter(v["rule"] for v in fixed.values())),
-          time.time() - t0))
+            # 周期性快照落盘：长时间运行被中断时已完成的 fixed/passed/attempts 不丢
+            dump_json(_snapshot(), args.out)
+            note("FIX %d/%d fixed=%d passed=%d elapsed=%.0fs" %
+                 (i, len(diag_rows), len(fixed), len(passed), time.time() - t0))
+    dump_json(_snapshot(), args.out)
+    note("FIX_DONE fixed=%d/%d passed=%d dist=%s elapsed=%.0fs" %
+         (len(fixed), len(diag_rows), len(passed),
+          dict(Counter(v["rule"] for v in fixed.values())), time.time() - t0))
 
 
 if __name__ == "__main__":
