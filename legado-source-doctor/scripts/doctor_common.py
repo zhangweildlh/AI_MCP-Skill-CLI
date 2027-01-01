@@ -55,6 +55,35 @@ ENV_MAP = {
 # 跨机不存在时静默跳过，由调用方向用户索要地址与 Bearer Token）
 BRIDGE_CONFIG_CANDIDATES = (r"D:\Tools\MCP_Bridge\dynamic-mcp.json",)
 
+# ---------------------------------------------------------------- 通道分流
+
+CHANNEL_A = "A"  # WorkBuddy 连接器 dynamic-mcp → legado 分组（轻量、探活、可用性确认）
+CHANNEL_B = "B"  # 本地 doctor_*.py 脚本直连（大结果、截断敏感、Web 全量读写）
+
+# 通道 A 承担的轻量调用类别（结果体量小、截断风险低）
+LIGHT_CHANNEL_KINDS = ("probe", "availability_check", "light_query")
+# 通道 B 承担的大结果/截断敏感调用类别（须全量进判定口径或脚本无载荷上限）
+HEAVY_CHANNEL_KINDS = ("bulk_check", "debug_trace", "bulk_matrix",
+                       "web_bulk_read", "state_writeback")
+
+
+def channel_call_mode(kind, truncated=False):
+    """按调用规模分流通道（唯一权威实现，可回归）。
+
+    - 通道 A 已出现截断或响应不稳定（truncated=True）→ 强制通道 B 重取；
+    - 大结果/截断敏感类别（批检回执、调试日志、逐源矩阵、Web 全量读写）→ 通道 B；
+    - 轻量查询、探活、编排前可用性确认 → 通道 A（连接器）；
+    - 未知类别保守走通道 B，不冒进。
+    两通道判定口径、阻断停手与保态红线完全一致，切换须留痕。
+    """
+    if truncated:
+        return CHANNEL_B
+    if kind in HEAVY_CHANNEL_KINDS:
+        return CHANNEL_B
+    if kind in LIGHT_CHANNEL_KINDS:
+        return CHANNEL_A
+    return CHANNEL_B
+
 
 def as_bool(value):
     """把配置中的布尔/数值/字符串按配置语义归一。

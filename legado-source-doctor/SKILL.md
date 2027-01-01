@@ -2,7 +2,7 @@
 name: legado-source-doctor
 description: 阅读（Legado）书源批量体检与自动精修的端到端执行技能：基于 Web/MCP 双服务协同，对书源集合文件或手机端实时书源执行「预筛 + 五链路实测（搜索/详情/目录/正文/JS-规则-正则）+ 规则自动精修 + 真机复验 + 回写与失效源处置」自闭环，并产出数量守恒与证据链报告。关键词：书源体检、书源校验、书源精修、书源修复、验源、修源、失效书源、五链路、check_source、debug_source、书源回写、书源清理。当用户说「批量校验书源」「修一下失效书源」「验源/修源」时触发，或提交书源 JSON、书源目录要求体检时触发。适用于 Legado 书源批量治理与自动修复场景。不适用于单站从零编写新书源、订阅源或朗读引擎编写，以及任何绕过访问控制的请求。
 metadata:
-  version: "1.5.2"
+  version: "1.5.3"
 ---
 
 # Legado 书源批量体检与自动精修（legado-source-doctor）
@@ -19,6 +19,7 @@ metadata:
 | 失败根因怎么判、哪些可自动修 | `references/判定矩阵与失效口径.md` |
 | 生态参考与历史实证结论 | `references/方法论与生态参考.md` |
 | 优先用哪条通道连手机端、连不上怎么退化 | 第 2 节 双通道连接与退化顺序 |
+| 大结果与轻量调用分别走哪条通道 | 第 2.4 节 按调用规模分流 |
 | 跑之前要准备什么 | 第 6 节 前置条件 与 SOP 执行细则第 1 节 |
 | 什么必须人工确认 | 第 7 节 红线与人工确认点 |
 
@@ -30,7 +31,7 @@ metadata:
 
 1. 执行前先通过连接器分组探测核验 `legado` 状态；`connected` 即尝试本通道，不再预先向用户索要 MCP 地址与 Bearer Token。
 2. 经连接器中转调用手机端 MCP 工具（`check_source`、`debug_source`、`save_source`、`eval_js`、`list_sources` 等 29 个工具），按第 3 节唯一口径判定；需要复核纯函数判据时调用 `doctor_common.judge_source_status()`。
-3. **通道 A 无效判据（触发退化）**：分组 `failed`、工具清单中无 `legado`、调用报 `group must be equal to allowed values`（连接器枚举冻结，重连刷新前工具层不可用）、或真机调用失败。命中任一即按第 2.2 节退化通道 B，并如实记录退化原因。
+3. **通道 A 无效判据（触发退化）**：分组 `failed`、工具清单中无 `legado`、调用报 `group must be equal to allowed values`（连接器枚举冻结，重连刷新前工具层不可用）、真机调用失败，或**返回体截断/响应不稳定**（容器列表或阶段返回信息被截断、连续超时报错）。命中任一即按第 2.2 节退化通道 B，并如实记录退化原因。
 4. 通道 A 只承担**真机 MCP 判定与复验**；Web 全量读取与批量写回仍由通道 B 的 `LegadoWeb` 承担（连接器分组不提供 Web 全量接口），其端点可按 MCP 主机 + `web_port` 推导。
 
 ### 2.2 通道 B（退化）：本地 `doctor_*.py` 脚本直连
@@ -51,6 +52,23 @@ metadata:
 两者协作逻辑：**Web 负责「读全量、取基底、保态写回」，MCP 负责「真机判定与复验」**。离线静态检查只负责提前挑出确定性规则缺陷，不作为交付事实。
 
 **第三观测点（可选，证据不裁决）**：`browser_probe.py` 以**零耦合编排**方式调用外部浏览器技能 `chrome-devtools` 与本地有头浏览器（只通过「约定位置/环境变量探测 + 子进程调用其 CLI + 产物消费」四类指针，不内嵌、不复制其代码，不硬编码绝对路径）。首次调用先探测一次：技能未安装或无有头浏览器时打印 `BROWSER_PROBE_UNAVAILABLE` 并优雅降级（退出码 0），不调用、不阻塞。其产物仅作证据（渲染类型、原始响应锚点数、DOM 结构），用于诊断归因与 CSR 空壳的 `webView` 候选；**书源有效/失效与写回权仍唯一归 Web/MCP 真机四链路**。
+
+### 2.4 按调用规模分流（通道 A/B 选择矩阵）
+
+在「连接器优先 → 失败退化」总顺序之上，调用类别按**结果体量与截断敏感性**二次分流，判据唯一实现为 `doctor_common.channel_call_mode(kind, truncated)`：
+
+| 调用类别（kind） | 典型调用 | 通道 | 理由 |
+|---|---|---|---|
+| `probe`（探活） | `doctor_probe` 前的连接器分组/工具可用性确认 | A | 结果极小、需快速判活 |
+| `availability_check`（编排前可用性确认） | 编排器启动前经连接器确认分组与工具可调用 | A | 同上 |
+| `light_query`（轻量查询） | 按 `search` 过滤的 `list_sources` 摘要、`get_source` 单源、小结果容器列表 | A | 结果体量小、截断风险低 |
+| `bulk_check`（批检全量回执） | `check_source` 整批回执与全量解析 | B | 回执大，须全量进判定口径 |
+| `debug_trace`（逐源调试日志） | `debug_source` 逐步日志全量解析 | B | 阶段信息截断即失真 |
+| `bulk_matrix`（逐源精确覆盖矩阵） | 全量逐源判定矩阵与报告聚合 | B | 行级精确性要求 |
+| `web_bulk_read` / `state_writeback`（全量读取与保态写回） | Web `/getBookSources`、`/saveBookSources` | B | 连接器无 Web 全量接口；脚本无会话载荷上限 |
+| 未知/未声明类别 | — | B | 保守默认脚本通道，不冒进 |
+
+**截断/不稳定切换（硬约束）**：通道 A 调用出现返回体截断（如容器列表/阶段信息超会话单次展示上限被落盘截断）、连续超时或报错时，立即按 `channel_call_mode(kind, truncated=True)` 切换通道 B 重取该调用，并在报告/日志留痕「A 截断 → B 重取」；不得把被截断的通道 A 结果当作完整判定输入。
 
 ## 3. 判定口径
 
@@ -123,7 +141,7 @@ metadata:
 | `doctor_writeback.py` | 回写覆盖 + 基线保态恢复 + 失效源处置 + 终检 | `--fix --check --out [--baseline --delete-failed --apply --delete-allowlist --save-patched]` |
 | `doctor_report.py` | 数量守恒与证据链报告（含故障域分布、阻断计数、证据完整率、浏览器取证分布） | `--prefilter --check [--diagnose --fix --browser-evidence] --out [--md]` |
 | `doctor_pipeline.py` | 一键编排七步（纯编排，不复制业务逻辑） | `--run-dir (--sources\|--from-web) [--steps all\|… --dry-run --baseline --delete-failed --apply --include-discover-failed --browser-evidence …]` |
-| `selftest.py` | 正式回归自检（76 项纯函数用例、不触网） | `[--json]` |
+| `selftest.py` | 正式回归自检（78 项纯函数用例、不触网） | `[--json]` |
 
 配置优先级：**命令行参数 > 环境变量 > 配置文件 > 本机桥接配置自动发现（`D:\Tools\MCP_Bridge\dynamic-mcp.json`）> 默认值**。环境变量：`LEGADO_MCP_URL`、`LEGADO_MCP_TOKEN`、`LEGADO_MCP_CONFIG`、`LEGADO_WEB_URL`、`LEGADO_WEB_PORT`、`LEGADO_KEYWORD`、`LEGADO_CONFIG`。
 
@@ -134,7 +152,7 @@ metadata:
 1. 优先确认 WorkBuddy 连接器 `dynamic-mcp` 的 `legado` 分组为 `connected`（通道 A，无需输入凭据）；不可用时退化脚本通道，并按第 2.2 节自动消费本机桥接配置或向用户索要地址与 Bearer Token。
 2. 手机端阅读 App 已开启 Web 服务与 MCP 服务，二者端点可达；MCP 端点需 Bearer Token，可由 App 设置查看。
 3. Web 端点可显式给出（`--web-url`），未给出时按 MCP 主机 + `web_port` 推导。
-4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 76/76 PASS`；不通过时不得进入批量执行。
+4. 运行 `python scripts/selftest.py` 应输出 `SELFTEST: 78/78 PASS`；不通过时不得进入批量执行。
 5. 批检前用 Web `/getBookSources` 导出一份全量快照作为 `--baseline`；`check_source` 会给失效源写分组标记与响应耗时，回写阶段用它整库恢复用户态并做终检对照。
 6. 第三观测点（可选，非必需）：已安装独立技能 `chrome-devtools` 且本机有可连接的有头浏览器；通过 `browser_probe.py --mode detect` 首次探测，条件不成立自动降级为双通道，不影响本技能任何其他功能。
 

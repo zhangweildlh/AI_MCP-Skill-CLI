@@ -17,9 +17,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (as_bool, baseline_diff, build_payload, copy_path, delete_payload,  # noqa: E402
-                           detect_access_control, detect_waf, eval_page_one, host_of_url,
-                           load_config,
+from doctor_common import (as_bool, baseline_diff, build_payload, channel_call_mode, copy_path,  # noqa: E402
+                           delete_payload, detect_access_control, detect_waf, eval_page_one,  # noqa: E402
+                           host_of_url, load_config,
                            is_alias_source_url, is_blocked_host, judge_source_status,
                            lenient_json_used, merge_url_option, page_one_url,
                            parse_explore_entries, probe_bucket, probe_services, probe_url,
@@ -984,6 +984,35 @@ def t_channel_priority_contract():
     assert r"D:\Tools\MCP_Bridge\dynamic-mcp.json" in skill
     assert "向用户索要 MCP 地址与 Bearer Token" in skill
     assert r"D:\Tools\MCP_Bridge\dynamic-mcp.json" in doctor_common.BRIDGE_CONFIG_CANDIDATES
+
+
+@case("通道分流：轻量→A、大结果→B、截断→B、未知→B（唯一权威分派）")
+def t_channel_call_mode_dispatch():
+    assert channel_call_mode("probe") == "A"
+    assert channel_call_mode("availability_check") == "A"
+    assert channel_call_mode("light_query") == "A"
+    assert channel_call_mode("bulk_check") == "B"
+    assert channel_call_mode("debug_trace") == "B"
+    assert channel_call_mode("bulk_matrix") == "B"
+    assert channel_call_mode("web_bulk_read") == "B"
+    assert channel_call_mode("state_writeback") == "B"
+    # 通道 A 截断/不稳定：强制切通道 B，即使类别本身是轻量
+    assert channel_call_mode("light_query", truncated=True) == "B"
+    assert channel_call_mode("probe", truncated=True) == "B"
+    # 未知类别保守走脚本通道
+    assert channel_call_mode("mystery_kind") == "B"
+    assert channel_call_mode("") == "B"
+
+
+@case("分流契约：SKILL.md 声明按调用规模分流矩阵与截断切换条款")
+def t_channel_split_contract():
+    skill_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "SKILL.md")
+    skill = open(skill_path, encoding="utf-8").read()
+    assert "### 2.4 按调用规模分流（通道 A/B 选择矩阵）" in skill
+    assert "`bulk_check`（批检全量回执）" in skill and "`bulk_matrix`（逐源精确覆盖矩阵）" in skill
+    assert "返回体截断/响应不稳定" in skill
+    assert "channel_call_mode(kind, truncated=True)" in skill
+    assert "不得把被截断的通道 A 结果当作完整判定输入" in skill
 
 
 def main():
