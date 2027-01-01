@@ -916,6 +916,76 @@ def t_sse_response_by_id():
     assert select_sse_response("", 7) == {}
 
 
+@case("脚本通道：自动发现并消费桥接配置，文件不存在时静默跳过")
+def t_bridge_config_autodiscovery():
+    import doctor_common
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"mcpServers": {"legado": {
+                "url": "http://127.0.0.1:1236/mcp",
+                "headers": {"Authorization": "Bearer <REDACTED>"}}}}, f)
+        old = doctor_common.BRIDGE_CONFIG_CANDIDATES
+        try:
+            class A:
+                config = None
+            doctor_common.BRIDGE_CONFIG_CANDIDATES = (path,)
+            cfg = load_config(A())
+            assert cfg["mcp_config"] == path, cfg
+            assert cfg["mcp_url"] == "http://127.0.0.1:1236/mcp", cfg
+            assert cfg["mcp_token"] == "Bearer <REDACTED>", cfg
+            assert cfg["web_url"] == "http://127.0.0.1:1122", cfg
+            doctor_common.BRIDGE_CONFIG_CANDIDATES = (path + ".missing",)
+            cfg2 = load_config(A())
+            assert cfg2["mcp_config"] == "" and cfg2["mcp_url"] == "" and cfg2["mcp_token"] == "", cfg2
+        finally:
+            doctor_common.BRIDGE_CONFIG_CANDIDATES = old
+    finally:
+        os.remove(path)
+
+
+@case("脚本通道：显式 LEGADO_MCP_CONFIG 优先于桥接配置自动发现")
+def t_bridge_config_explicit_override():
+    import doctor_common
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".json")
+    old_env = os.environ.get("LEGADO_MCP_CONFIG")
+    old_cands = doctor_common.BRIDGE_CONFIG_CANDIDATES
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"mcpServers": {"legado": {
+                "url": "http://example.invalid/mcp",
+                "headers": {"Authorization": "Bearer explicit"}}}}, f)
+        os.environ["LEGADO_MCP_CONFIG"] = path
+        doctor_common.BRIDGE_CONFIG_CANDIDATES = (path + ".missing",)
+
+        class A:
+            config = None
+        cfg = load_config(A())
+        assert cfg["mcp_url"] == "http://example.invalid/mcp" and cfg["mcp_token"] == "Bearer explicit", cfg
+    finally:
+        doctor_common.BRIDGE_CONFIG_CANDIDATES = old_cands
+        if old_env is None:
+            os.environ.pop("LEGADO_MCP_CONFIG", None)
+        else:
+            os.environ["LEGADO_MCP_CONFIG"] = old_env
+        os.remove(path)
+
+
+@case("连接契约：连接器优先→脚本退化→桥接配置自动消费→缺失索要")
+def t_channel_priority_contract():
+    import doctor_common
+    skill_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "SKILL.md")
+    skill = open(skill_path, encoding="utf-8").read()
+    assert "通道 A（首选）：WorkBuddy 连接器" in skill
+    assert "通道 B（退化）：本地 `doctor_*.py` 脚本直连" in skill
+    assert "group must be equal to allowed values" in skill
+    assert r"D:\Tools\MCP_Bridge\dynamic-mcp.json" in skill
+    assert "向用户索要 MCP 地址与 Bearer Token" in skill
+    assert r"D:\Tools\MCP_Bridge\dynamic-mcp.json" in doctor_common.BRIDGE_CONFIG_CANDIDATES
+
+
 def main():
     ap = argparse.ArgumentParser(description="legado-source-doctor 回归自检")
     ap.add_argument("--json", action="store_true")
