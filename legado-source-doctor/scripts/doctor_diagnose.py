@@ -89,9 +89,14 @@ def classify_error(err, line=""):
     e = err or ""
     if not e:
         return "EMPTY_RESULT", ""
-    hint = _line_hints(line)
+    # 具体异常类型优先于源码行形态提示（hint 仅用于本地化文案无法区分 Js 亚型时）
     if "JsonSyntaxException" in e or "MalformedJsonException" in e or "Expected URL scheme" in e:
         return "EXPLORE_URL_JSON_SYNTAX", "EXPLORE_JSON_INVALID"
+    if "SelectorParseException" in e:
+        return "CSS_SELECTOR", ""
+    if "PathNotFoundException" in e or "InvalidPathException" in e:
+        return "JSONPATH", ""
+    hint = _line_hints(line)
     if "EcmaError" in e:
         sub = "GENERIC"
         if "null 的属性" in e or "undefined 的属性" in e:
@@ -109,10 +114,6 @@ def classify_error(err, line=""):
         if hint == "REGEX_DIV_TYPO":
             return "OTHER_EXCEPTION", hint
         return "JS_ECMASCRIPT", hint
-    if "SelectorParseException" in e:
-        return "CSS_SELECTOR", ""
-    if "PathNotFoundException" in e or "InvalidPathException" in e:
-        return "JSONPATH", ""
     if any(k in e for k in ("UnknownHost", "ConnectException", "SocketException", "UnknownHostException")):
         return "NETWORK", ""
     if "timeout" in e.lower() or "超时" in e or "Timeout" in e:

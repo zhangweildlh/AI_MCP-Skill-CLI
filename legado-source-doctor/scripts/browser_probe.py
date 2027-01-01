@@ -17,6 +17,7 @@
 调试端口状态文件 local-config.json、宿主 CLI 真值（子进程返回值）。不硬编码绝对路径。
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -282,9 +283,15 @@ def build_targets(sources, diag_rows, keyword="测试"):
             tu = _explore_target_url(src)
             kind = "explore"
         if not tu:
-            tu = _explore_target_url(src) or _search_target_url(src, keyword) \
-                or _abs_url(str(src.get("bookSourceUrl") or ""), "")
-            kind = kind if tu else ""
+            # 回退目标时必须同步校正 target_kind，否则 B1 会把发现页误当搜索页证据
+            tu = _explore_target_url(src)
+            kind = "explore" if tu else ""
+            if not tu:
+                tu = _search_target_url(src, keyword)
+                kind = "search" if tu else ""
+            if not tu:
+                tu = _abs_url(str(src.get("bookSourceUrl") or ""), "")
+                kind = ""
         if not tu:
             continue
         targets.append({"name": src.get("bookSourceName") or u,
@@ -301,11 +308,18 @@ def _extract_cli_json(text):
     return text[i:j + 1] if 0 <= i < j else None
 
 
+def _slug_of(name, url):
+    """取证产物文件名：名称短前缀 + 书源主键短哈希，避免长名称同前缀互相覆盖。"""
+    base = re.sub(r"[^0-9A-Za-z\u4e00-\u9fa5]+", "_", str(name or ""))[:20] or "source"
+    digest = hashlib.sha1(str(url or name or "").encode("utf-8")).hexdigest()[:8]
+    return "%s_%s" % (base, digest)
+
+
 def drive(cli, targets, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     manifest = []
     for t in targets:
-        slug = re.sub(r"[^0-9A-Za-z\u4e00-\u9fa5]+", "_", t["name"])[:24] or "source"
+        slug = _slug_of(t["name"], t["bookSourceUrl"])
         rec = {"name": t["name"], "bookSourceUrl": t["bookSourceUrl"],
                "stage": t.get("stage", ""), "target_kind": t.get("target_kind", ""),
                "kind_url": t.get("kind_url", ""), "error": ""}

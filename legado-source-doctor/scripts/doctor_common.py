@@ -51,6 +51,26 @@ ENV_MAP = {
     "LEGADO_KEYWORD": "keyword",
 }
 
+
+def as_bool(value):
+    """把配置中的布尔/数值/字符串按配置语义归一。
+
+    Python 的 bool("false") == True 会把配置文件里的 "false"/"0"/"no" 误判为开启，
+    对 delete_failed 等破坏性开关尤其危险；此处显式识别常见假值字符串。
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("", "false", "0", "no", "off", "n"):
+            return False
+        if low in ("true", "1", "yes", "on", "y"):
+            return True
+    return bool(value)
+
+
 # 保态红线：Web 批量写回不调用 App 侧 preserveUserState，必须以实时源为基底保留这些字段
 USER_STATE_FIELDS = ("enabled", "enabledExplore", "customOrder", "weight",
                      "respondTime", "bookSourceGroup")
@@ -86,7 +106,7 @@ def load_config(args=None, config_path=None):
               "max_fix_rounds", "check_timeout", "debug_timeout"):
         cfg[k] = int(cfg[k])
     for k in ("delete_failed", "fix_dry_run", "search_probe", "verify_strict"):
-        cfg[k] = bool(cfg[k])
+        cfg[k] = as_bool(cfg[k])
     if not cfg["mcp_token"] and cfg["mcp_config"] and os.path.isfile(cfg["mcp_config"]):
         try:
             with open(cfg["mcp_config"], encoding="utf-8") as f:
@@ -140,6 +160,26 @@ def extract_urls(data, url_key="bookSourceUrl"):
 
 # ---------------------------------------------------------------- MCP 客户端
 
+def select_sse_response(raw, expected_id):
+    """从 Streamable HTTP 的 SSE 文本中按 JSON-RPC id 选出当前请求的响应。
+
+    服务端可能在结果之后追加通知事件；只取最后一条 data: 行会丢失真正的响应。
+    """
+    chunks = [ln[5:].strip() for ln in str(raw or "").splitlines() if ln.startswith("data:")]
+    objs = []
+    for c in chunks:
+        try:
+            o = json.loads(c)
+        except Exception:
+            continue
+        if isinstance(o, dict):
+            objs.append(o)
+    for o in objs:
+        if o.get("id") == expected_id and ("result" in o or "error" in o):
+            return o
+    return objs[-1] if objs else {}
+
+
 class LegadoMCP:
     """阅读 App 内置 MCP 服务客户端（Streamable HTTP）。Token 不打印、不落盘。"""
 
@@ -174,8 +214,7 @@ class LegadoMCP:
             raw = r.read().decode("utf-8", "replace")
             ctype = r.headers.get("Content-Type", "")
         if "text/event-stream" in ctype:
-            chunks = [ln[5:].strip() for ln in raw.splitlines() if ln.startswith("data:")]
-            raw = chunks[-1] if chunks else "{}"
+            return select_sse_response(raw, body["id"])
         return json.loads(raw) if raw.strip() else {}
 
     def _init(self):
@@ -369,13 +408,16 @@ def judge_source_status(links):
     仅发现（explore）规则为空或失效、而四链路正常者判「有效书源」，不删除、不计失效。
     """
     core_vals = [links.get(k) for k in CORE_LINKS]
-    if all(v is None for v in core_vals):
-        return {"status": "UNJUDGED", "failed_links": [],
-                "discover_only": False, "reason": "核心链路未取得判定结果（未返回或未测试）"}
-    core_bad = [k for k in CORE_LINKS if not links.get(k, False)]
+    # 任一核心链路明确失效即判 INVALID；无明确失效但存在状态缺失（None）时判 UNJUDGED，
+    # 不得把「未返回/未测试」的链路当作 False 而误判为失效（进而误进删除清单）。
+    core_bad = [k for k in CORE_LINKS if links.get(k) is not None and not links.get(k)]
     if core_bad:
         return {"status": "INVALID", "failed_links": core_bad,
                 "discover_only": False, "reason": "核心链路失效: " + ",".join(core_bad)}
+    if any(v is None for v in core_vals):
+        missing = [k for k, v in zip(CORE_LINKS, core_vals) if v is None]
+        return {"status": "UNJUDGED", "failed_links": [],
+                "discover_only": False, "reason": "核心链路状态缺失: " + ",".join(missing)}
     if links.get("rules") is False:
         return {"status": "INVALID", "failed_links": ["rules"],
                 "discover_only": False, "reason": "规则链存在确定性错误（JS/正则/选择器/规则结构）"}

@@ -17,23 +17,25 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from doctor_common import (baseline_diff, build_payload, copy_path, delete_payload,  # noqa: E402
+from doctor_common import (as_bool, baseline_diff, build_payload, copy_path, delete_payload,  # noqa: E402
                            detect_access_control, detect_waf, eval_page_one, host_of_url,
+                           load_config,
                            is_alias_source_url, is_blocked_host, judge_source_status,
                            lenient_json_used, merge_url_option, page_one_url,
                            parse_explore_entries, probe_bucket, probe_services, probe_url,
-                           probe_url_ex, rank_explore_entry, set_path, sniff_charset,
-                           state_diff, strict_explore_json)
+                           probe_url_ex, rank_explore_entry, select_sse_response,
+                           set_path, sniff_charset, state_diff, strict_explore_json)
 from doctor_lint import lint_source  # noqa: E402
 from doctor_check import build_rows, links_from_reason, parse_summary, replay_ckpt  # noqa: E402
 from doctor_diagnose import classify_error, diagnose, fault_domain, select_targets  # noqa: E402
 from doctor_fix import (apply_r1, apply_r2, apply_r3, apply_r4, apply_s1, build_candidates,  # noqa: E402
                         evidence_map, explore_probe_key, materialize, verify_ok)
 import browser_probe  # noqa: E402
-from doctor_prefilter import classify as prefilter_classify, host_key  # noqa: E402
+from doctor_prefilter import (_rank_update, classify as prefilter_classify,  # noqa: E402
+                              host_key)
 from doctor_report import build_report  # noqa: E402
 from doctor_writeback import build_writeback_payload  # noqa: E402
-from doctor_pipeline import build_plan  # noqa: E402
+from doctor_pipeline import build_plan, redact_args  # noqa: E402
 
 CASES = []
 
@@ -684,7 +686,8 @@ def t_check_resume_replay():
     st = replay_ckpt(lines)
     assert st["bad"] == {"https://a.com": "搜索失效"} and st["good"] == ["https://b.com"], st
     assert st["timed"] == ["https://c.com"], st
-    assert st["done"] == {"https://a.com", "https://b.com", "https://c.com", "https://m.com"}, st
+    # 超时批次未取得结论，续跑时须允许退避重试，故不进入 done
+    assert st["done"] == {"https://a.com", "https://b.com", "https://m.com"}, st
     rows = build_rows([{"url": "https://a.com", "class": "NEED_CHECK"},
                        {"url": "https://b.com", "class": "NEED_CHECK"}],
                       st["bad"], st["good"], st["timed"], {})
@@ -821,6 +824,96 @@ def t_browser_probe_contract():
     assert targets[1]["target_kind"] == "explore" and targets[1]["kind_url"] == \
         "https://a.com/rank/1.html", targets[1]
     assert len(targets) == 2  # blocked 源跳过
+
+
+@case("配置布尔：字符串 false/0/no/off 不误判为开启（防破坏性开关误开）")
+def t_config_bool_strings():
+    assert as_bool("false") is False and as_bool("0") is False
+    assert as_bool("no") is False and as_bool("off") is False and as_bool("") is False
+    assert as_bool("true") is True and as_bool(1) is True and as_bool(True) is True
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"delete_failed": "false", "verify_strict": "0",
+                       "fix_dry_run": "no", "search_probe": "off"}, f)
+        class A:
+            config = None
+        cfg = load_config(A(), config_path=path)
+        assert all(cfg[k] is False for k in
+                   ("delete_failed", "verify_strict", "fix_dry_run", "search_probe")), cfg
+    finally:
+        os.remove(path)
+
+
+@case("失效口径：部分核心链路状态缺失判 UNJUDGED，不误判失效")
+def t_unjudged_partial_core():
+    v = judge_source_status({"search": True, "detail": None, "toc": None, "content": None})
+    assert v["status"] == "UNJUDGED" and v["failed_links"] == [], v
+    v2 = judge_source_status({"search": False, "detail": None, "toc": None, "content": None})
+    assert v2["status"] == "INVALID" and v2["failed_links"] == ["search"], v2
+
+
+@case("诊断分类：具体异常优先于源码行 hint，不被误判为 JS 亚型")
+def t_diagnose_specific_exception_priority():
+    assert classify_error("SelectorParseException: Could not parse query",
+                          '→ 1 │ var d = JSON.parse(x);') == ("CSS_SELECTOR", "")
+    assert classify_error("PathNotFoundException: no such path",
+                          '→ 1 │ var g = "a".match(/z/)[1];') == ("JSONPATH", "")
+    # hint 仍在本地化文案无法区分时生效
+    assert classify_error("EvaluatorException: 返回的值无效",
+                          "→ 1 │ var d = JSON.parse(x);") == ("JS_ECMASCRIPT", "JSON_SYNTAX")
+
+
+@case("静态校验：除法表达式不误吞括号，正则误用仍检出")
+def t_lint_div_typo_with_division():
+    src = {"bookSourceUrl": "u", "bookSourceName": "n",
+           "searchUrl": "@js:java.put('cid',Math.floor(/1000)+1);var x = a / b;",
+           "ruleSearch": {"bookList": "a", "name": "b", "bookUrl": "c"}}
+    errs, _ = lint_source(src)
+    types = _types(errs)
+    assert "JS_REGEX_DIV_TYPO" in types and "JS_BRACKET" not in types, errs
+
+
+@case("预筛去重：lastUpdateTime 混合数字与字符串不崩溃")
+def t_prefilter_rank_mixed_last_update():
+    a, b = _rank_update(1700000000000), _rank_update("2026-12-31")
+    assert a > b and isinstance(a, tuple) and isinstance(b, tuple), (a, b)
+    assert _rank_update(None) == _rank_update("")
+
+
+@case("凭据红线：pipeline 日志与 plan.json 脱敏 --mcp-token，执行参数不变")
+def t_pipeline_token_redacted():
+    args = ["--mcp-token", "FAKE_DEMO_TOKEN_NOT_REAL", "--mcp-url", "http://localhost:1236/mcp"]
+    safe = redact_args(args)
+    assert "FAKE_DEMO_TOKEN_NOT_REAL" not in " ".join(safe), safe
+    assert safe[safe.index("--mcp-token") + 1] == "<redacted>", safe
+    assert args[1] == "FAKE_DEMO_TOKEN_NOT_REAL" and safe[-1] == args[-1]
+    assert "FAKE_DEMO_TOKEN_NOT_REAL" in args  # 执行用原参数未被修改
+
+
+@case("浏览器取证：回退 URL 同步校正 target_kind，长同名产物不碰撞")
+def t_browser_probe_fallback_and_slug():
+    src = [{"bookSourceUrl": "https://a.com", "bookSourceName": "A",
+            "searchUrl": "@js:return 'x'",
+            "exploreUrl": "榜单::https://a.com/rank?page={{page}}"}]
+    rows = [{"url": "https://a.com", "diagnosis": {"stage": "search", "blocked": False}}]
+    targets = browser_probe.build_targets(src, rows)
+    assert len(targets) == 1 and targets[0]["target_kind"] == "explore", targets
+    assert targets[0]["kind_url"] == "https://a.com/rank?page=1", targets
+    s1 = browser_probe._slug_of("书" * 24 + "甲", "https://a.com/1")
+    s2 = browser_probe._slug_of("书" * 24 + "乙", "https://a.com/2")
+    assert s1 != s2 and browser_probe._slug_of("书" * 24 + "甲", "https://a.com/1") == s1, (s1, s2)
+
+
+@case("MCP SSE：响应后追加通知事件时按 id 匹配，不丢结果")
+def t_sse_response_by_id():
+    sse = ('data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"OK"}]}}\n\n'
+           'data: {"jsonrpc":"2.0","method":"notifications/message","params":{}}\n\n')
+    got = select_sse_response(sse, 7)
+    assert got["result"]["content"][0]["text"] == "OK", got
+    assert select_sse_response("data: not-json\n\n", 7) == {}
+    assert select_sse_response("", 7) == {}
 
 
 def main():
