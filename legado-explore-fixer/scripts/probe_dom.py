@@ -131,20 +131,22 @@ def derive_json_candidates(payload):
         ukey = next((low[k.lower()] for k in URL_KEYS if k.lower() in low), None)
         if not nkey and not ukey:
             continue
+        # Legado 契约：字段规则相对 bookList 定位后的单元素（@json:$.字段），
+        # 不可重复写完整数组路径，否则真机与离线预验均取不到值。
         rule = {"bookList": "@json:" + arr_path}
         if nkey:
-            rule["name"] = "@json:%s.%s" % (arr_path, nkey)
+            rule["name"] = "@json:$.%s" % nkey
         if ukey:
-            rule["bookUrl"] = "@json:%s.%s" % (arr_path, ukey)
+            rule["bookUrl"] = "@json:$.%s" % ukey
         akey = next((low[k.lower()] for k in AUTHOR_KEYS if k.lower() in low), None)
         if akey:
-            rule["author"] = "@json:%s.%s" % (arr_path, akey)
+            rule["author"] = "@json:$.%s" % akey
         kkey = next((low[k.lower()] for k in KIND_KEYS if k.lower() in low), None)
         if kkey:
-            rule["kind"] = "@json:%s.%s" % (arr_path, kkey)
+            rule["kind"] = "@json:$.%s" % kkey
         lkey = next((low[k.lower()] for k in LAST_KEYS if k.lower() in low), None)
         if lkey:
-            rule["lastChapter"] = "@json:%s.%s" % (arr_path, lkey)
+            rule["lastChapter"] = "@json:$.%s" % lkey
         key = json.dumps(rule, ensure_ascii=False, sort_keys=True)
         if key in seen:
             continue
